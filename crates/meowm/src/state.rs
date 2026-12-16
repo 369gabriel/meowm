@@ -193,6 +193,9 @@ pub struct Globals {
     pointer_gestures: PointerGesturesState,
     idle_inhibit: IdleInhibitManagerState,
     security_context: SecurityContextState,
+    text_input: smithay::wayland::text_input::TextInputManagerState,
+    input_method: smithay::wayland::input_method::InputMethodManagerState,
+    virtual_keyboard: smithay::wayland::virtual_keyboard::VirtualKeyboardManagerState,
 }
 
 pub struct State {
@@ -377,6 +380,18 @@ impl Meow {
                 pointer_gestures: PointerGesturesState::new::<State>(&dh),
                 idle_inhibit: IdleInhibitManagerState::new::<State>(&dh),
                 security_context: SecurityContextState::new::<State, _>(&dh, is_privileged),
+                text_input: smithay::wayland::text_input::TextInputManagerState::new::<State>(&dh),
+                // Input methods see what is typed everywhere, and virtual
+                // keyboards type anywhere: not for sandboxed apps.
+                input_method: smithay::wayland::input_method::InputMethodManagerState::new::<
+                    State,
+                    _,
+                >(&dh, is_privileged),
+                virtual_keyboard:
+                    smithay::wayland::virtual_keyboard::VirtualKeyboardManagerState::new::<State, _>(
+                        &dh,
+                        is_privileged,
+                    ),
             },
             seat_state,
 

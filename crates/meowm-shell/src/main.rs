@@ -6,6 +6,7 @@
 //! (`$MEOWM_CONFIG`), follows the compositor's state over IPC and the
 //! system's over D-Bus, and draws on the CPU into shared memory.
 
+mod access;
 mod bar;
 mod clock;
 mod ipc;
@@ -136,6 +137,8 @@ pub struct App {
     /// The icon theme and color the services were last given.
     icon_settings: Option<(String, Color)>,
     services: Services,
+    /// Screen readers.
+    access: access::Access,
     debug_panel_done: bool,
     /// Looking for Bluetooth devices while the panel is open.
     scanning: bool,
@@ -193,6 +196,14 @@ fn run() -> Result<(), String> {
         })
         .map_err(|e| e.to_string())?;
     let actions = ipc::actions().map_err(|e| format!("cannot reach meowm over IPC: {e}"))?;
+    let (access_tx, access_rx) = channel::channel::<access::AccessEvent>();
+    handle
+        .insert_source(access_rx, |event, _, app| {
+            if let channel::Event::Msg(e) = event {
+                app.on_access(e);
+            }
+        })
+        .map_err(|e| e.to_string())?;
 
     let compositor =
         CompositorState::bind(&globals, &qh).map_err(|e| format!("wl_compositor: {e}"))?;
@@ -240,6 +251,7 @@ fn run() -> Result<(), String> {
                 notifications: config.shell.notifications.enable,
             },
         ),
+        access: access::Access::new(access_tx),
         debug_panel_done: false,
         scanning: false,
         model: Model::default(),
@@ -349,6 +361,7 @@ impl App {
         match update {
             Update::Battery(b) => self.model.battery = b,
             Update::Profiles(p) => self.model.profiles = p,
+            Update::ChargeLimit(c) => self.model.charge_limit = c,
             Update::Power(c) => self.model.power = c,
             Update::Audio(a) => self.model.audio = a,
             Update::Network(n) => self.model.network = n,
@@ -428,6 +441,101 @@ impl App {
             let view = launcher_view(model, config, &look);
             let theme = &config.shell.theme;
             l.draw(qh, text, &view, theme.panel, theme.panel_radius, 4000);
+        }
+        self.sync_access();
+    }
+
+    /// Tells screen readers what each surface shows (only does work while
+    /// one runs).
+    fn sync_access(&mut self) {
+        let Self {
+            access,
+            bars,
+            panel,
+            popups,
+            launcher,
+            ..
+        } = self;
+        for bar in bars.iter() {
+            let window = access::Window::Bar(bar.name.clone());
+            access.update(&window, &format!("Bar on {}", bar.name), &bar.scene, false);
+        }
+        if let Some(p) = panel {
+            let title = match p.kind {
+                PanelKind::Network => "Network",
+                PanelKind::Bluetooth => "Bluetooth",
+                PanelKind::Audio => "Audio",
+                PanelKind::Battery => "Battery",
+                PanelKind::Power => "Power",
+                PanelKind::Tray => "Menu",
+                PanelKind::Notifications => "Notifications",
+            };
+            access.update(&access::Window::Panel, title, &p.scene, true);
+        }
+        if let Some(p) = popups {
+            access.update(
+                &access::Window::Popups,
+                "Notification popups",
+                &p.scene,
+                false,
+            );
+        }
+        if let Some(l) = launcher {
+            access.update(&access::Window::Launcher, "Launcher", &l.scene, true);
+        }
+        let names: Vec<String> = bars.iter().map(|b| b.name.clone()).collect();
+        let (panel, popups, launcher) = (panel.is_some(), popups.is_some(), launcher.is_some());
+        access.retain(|w| match w {
+            access::Window::Bar(name) => names.contains(name),
+            access::Window::Panel => panel,
+            access::Window::Popups => popups,
+            access::Window::Launcher => launcher,
+        });
+    }
+
+    fn on_access(&mut self, event: access::AccessEvent) {
+        match event {
+            access::AccessEvent::Activated => self.sync_access(),
+            access::AccessEvent::Action(window, request) => self.access_action(&window, &request),
+        }
+    }
+
+    /// Does what a screen reader asks of a node: what clicking, right
+    /// clicking or scrolling it would do.
+    fn access_action(&mut self, window: &access::Window, request: &accesskit::ActionRequest) {
+        use accesskit::{Action as A, ActionData};
+        let bar = match window {
+            access::Window::Bar(name) => self.bars.iter().position(|b| &b.name == name),
+            _ => None,
+        };
+        let scene = match window {
+            access::Window::Bar(_) => bar.map(|i| &self.bars[i].scene),
+            access::Window::Panel => self.panel.as_ref().map(|p| &p.scene),
+            access::Window::Popups => self.popups.as_ref().map(|p| &p.scene),
+            access::Window::Launcher => self.launcher.as_ref().map(|l| &l.scene),
+        };
+        let Some(region) = scene.and_then(|s| s.region(request.target_node.0)) else {
+            return;
+        };
+        let msg = match (request.action, &request.data) {
+            (A::Click | A::Focus, _) => region.on_click.clone(),
+            (A::ShowContextMenu, _) => region.on_secondary.clone(),
+            (A::Increment, _) => region.on_scroll.as_ref().map(|s| s.0.clone()),
+            (A::Decrement, _) => region.on_scroll.as_ref().map(|s| s.1.clone()),
+            (A::SetValue, Some(ActionData::NumericValue(v))) => {
+                let f = (*v / 100.0).clamp(0.0, 1.0) as f32;
+                region.drag(region.rect.x + f * region.rect.w)
+            }
+            _ => None,
+        };
+        let rect = region.rect;
+        match bar {
+            Some(i) => self.bar_press(i, rect, msg, 0),
+            None => {
+                if let Some(msg) = msg {
+                    self.run(msg);
+                }
+            }
         }
     }
 
@@ -1317,6 +1425,14 @@ impl App {
                 self.mark_dirty();
                 return self.services.send(Command::SetProfile(p));
             }
+            Msg::ChargeLimit(on) => {
+                // Shown at once; UPower's change confirms it.
+                if let Some(c) = &mut self.model.charge_limit {
+                    c.on = on;
+                }
+                self.mark_dirty();
+                return self.services.send(Command::ChargeLimit(on));
+            }
             Msg::Power(a) => {
                 if self.config.shell.power.confirm && views::needs_confirm(a) {
                     self.model.confirm = Some(a);
@@ -1888,6 +2004,31 @@ impl PointerHandler for App {
 }
 
 impl App {
+    /// Bar `i`'s button at `rect` was pressed, meaning `msg`. `serial`: the
+    /// click's, for the panel to take the pointer; 0 when not clicked.
+    fn bar_press(&mut self, i: usize, rect: meowm_ui::Rect, msg: Option<Msg>, serial: u32) {
+        let output = self.bars[i].name.clone();
+        // A click on a bar closes the open panel; its own button
+        // toggles it.
+        let open = self.panel.as_ref().map(|p| (p.kind, p.output.clone()));
+        let open_menu = self.model.tray_menu.as_ref().map(|m| m.key.clone());
+        self.close_panel();
+        match msg {
+            Some(Msg::Panel(kind)) => {
+                if open != Some((kind, output)) {
+                    self.open_panel(kind, i, rect, serial);
+                }
+            }
+            Some(Msg::TrayMenu(key)) => {
+                if open != Some((PanelKind::Tray, output)) || open_menu.as_ref() != Some(&key) {
+                    self.open_tray_menu(key, i, rect, serial);
+                }
+            }
+            Some(msg) => self.run(msg),
+            None => {}
+        }
+    }
+
     fn bar_pointer(&mut self, event: &PointerEvent) {
         let Some(i) = self
             .bars
@@ -1927,28 +2068,7 @@ impl App {
                         .or_else(|| r.on_scroll.as_ref().map(|s| s.0.clone())),
                     _ => None,
                 });
-                let output = bar.name.clone();
-                // A click on a bar closes the open panel; its own button
-                // toggles it.
-                let open = self.panel.as_ref().map(|p| (p.kind, p.output.clone()));
-                let open_menu = self.model.tray_menu.as_ref().map(|m| m.key.clone());
-                self.close_panel();
-                match msg {
-                    Some(Msg::Panel(kind)) => {
-                        if open != Some((kind, output)) {
-                            self.open_panel(kind, i, rect, serial);
-                        }
-                    }
-                    Some(Msg::TrayMenu(key)) => {
-                        if open != Some((PanelKind::Tray, output))
-                            || open_menu.as_ref() != Some(&key)
-                        {
-                            self.open_tray_menu(key, i, rect, serial);
-                        }
-                    }
-                    Some(msg) => self.run(msg),
-                    None => {}
-                }
+                self.bar_press(i, rect, msg, serial);
             }
             PointerEventKind::Release { .. } => {}
             PointerEventKind::Axis { ref vertical, .. } => {

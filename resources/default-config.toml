@@ -103,6 +103,8 @@ numlock = false          # turn Num Lock on at startup
 # Layout for new workspaces: "master-stack", "monocle", "grid" or
 # "centered-master". Switch per workspace with the `layout` action.
 default = "master-stack"
+global = false           # true: changing the layout changes it on every
+                         # workspace of every monitor at once
 master_ratio = 0.55      # share of the width taken by the master area
 master_count = 1         # windows in the master area
 new_is_master = false    # new windows become the master instead of stacking
@@ -130,6 +132,13 @@ softness = 10            # how far it fades out
 spread = 5               # how much bigger than the window
 offset = [0, 5]          # [x, y]; positive y is lower
 color = "#00000077"
+
+# The wallpaper, blurred, behind translucent windows (a terminal with
+# background opacity, say). It blurs the wallpaper only, not the windows
+# behind, so it costs nearly nothing.
+[decoration.blur]
+enable = false           # behind every window; `[[rule]] blur` picks some
+radius = 20              # strength, in logical pixels
 
 [wallpaper]
 # path = "~/Pictures/wallpaper.jpg"  # PNG, JPEG or WebP; unset = background color
@@ -324,7 +333,20 @@ sensitivity = 1.0        # how far they move per finger distance
 # match = { app_id = "^(pavucontrol|nm-connection-editor)$" }
 # floating = true
 #
-# Available settings: floating, fullscreen, workspace, size, no_focus.
+# Available settings: floating, fullscreen, workspace, size, no_focus, blur.
+
+# Layer rules: for bars, panels and launchers (layer-shell surfaces), by the
+# namespace they give (a regular expression): waybar gives "waybar", the
+# built-in shell "meowm-bar", "meowm-launcher" and "meowm-notifications".
+#
+# [[layer_rule]]
+# namespace = "^(waybar|meowm-bar)$"
+# blur = true
+#
+# [[layer_rule]]
+# namespace = "^meowm-launcher$"
+# blur = true
+# corner_radius = 12       # the surface's own, so the blur fits under it
 
 # Monitors. Name one by its connector ("eDP-1", "DP-2", "HDMI-A-1") or by its
 # description, "make model serial", which stays the same on any port.
@@ -351,6 +373,16 @@ sensitivity = 1.0        # how far they move per finger distance
 # background = "#1e1e2e"
 # wallpaper = "~/Pictures/lg.jpg"   # this monitor's own wallpaper
 # layout = "master-stack"           # layout for this monitor's workspaces
+# custom_mode = false               # true: set `mode` even if the monitor
+#                                   # doesn't list it (standard CVT timings)
+# modeline = "173.00 1920 2048 2248 2576 1080 1083 1088 1120 -hsync +vsync"
+#                                   # exact timings instead (as `cvt` prints)
+#
+# A monitor can show another one's picture instead of a desktop of its own
+# (a projector, say), scaled to fit:
+# [[output]]
+# name = "HDMI-A-1"
+# mirror = "eDP-1"
 #
 # A profile applies when exactly its monitors are connected. Its
 # [[profile.output]] entries are laid over the [[output]] ones.

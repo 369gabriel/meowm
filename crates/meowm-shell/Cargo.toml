@@ -19,6 +19,9 @@ wayland-protocols = { version = "0.32", features = ["client", "staging"] }
 # D-Bus services (UPower, logind, NetworkManager, BlueZ, the tray) run on
 # one thread with a small async executor.
 zbus = "5"
+# Screen readers (orca), over AT-SPI.
+accesskit = "0.25"
+accesskit_unix = "0.24"
 libpulse-binding = "2"
 async-executor = "1"
 async-io = "2"

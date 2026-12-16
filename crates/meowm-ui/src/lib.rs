@@ -16,6 +16,6 @@ pub use image::Image;
 pub use meowm_config::Color;
 pub use text::{Text, TextStyle};
 pub use view::{
-    Align, Button, Field, Fonts, Node, Op, Paragraph, Rect, Region, Scaled, Scene, Slider, Stack,
-    Toggle, layout_bar, layout_panel, measure, paint, wrap,
+    Access, AccessRole, Align, Button, Field, Fonts, Node, Op, Paragraph, Rect, Region, Scaled,
+    Scene, Slider, Stack, Toggle, layout_bar, layout_panel, measure, paint, wrap,
 };

@@ -183,7 +183,8 @@ fn quote(arg: &str) -> String {
 }
 
 fn output_change(args: &[String]) -> anyhow::Result<(String, OutputChange)> {
-    let usage = "expected `output <name> on|off|mode M|position X,Y|scale S|transform T|vrr V`";
+    let usage = "expected `output <name> on|off|mode M|position X,Y|scale S|transform T|vrr V|\
+                 mirror <other>|mirror off`";
     let [name, what, rest @ ..] = args else {
         bail!("{usage}");
     };
@@ -210,6 +211,10 @@ fn output_change(args: &[String]) -> anyhow::Result<(String, OutputChange)> {
         "scale" => OutputChange::Scale(value()?.parse().context("scale is a number")?),
         "transform" => OutputChange::Transform(value()?),
         "vrr" | "adaptive-sync" => OutputChange::Vrr(value()?),
+        "mirror" => match value()?.as_str() {
+            "off" | "none" => OutputChange::Mirror(None),
+            source => OutputChange::Mirror(Some(source.to_owned())),
+        },
         _ => bail!("{usage}"),
     };
     Ok((name.clone(), change))

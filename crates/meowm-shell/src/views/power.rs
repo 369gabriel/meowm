@@ -4,7 +4,7 @@ use meowm_config::{
     Config,
     shell::{PowerAction, Shell},
 };
-use meowm_ui::{Align, Button, Icon, Node, Stack, icons};
+use meowm_ui::{Align, Button, Icon, Node, Stack, Toggle, icons};
 
 use super::{Look, alpha, bar_button, nothing};
 use crate::{
@@ -150,6 +150,34 @@ pub fn battery_panel(model: &Model, config: &Config, look: &Look) -> Node<Msg> {
             })
             .collect();
         rows.push(Node::row(buttons, gap));
+    }
+    if let Some(c) = model.charge_limit {
+        rows.push(Node::Separator(look.surface));
+        let detail = match c.end {
+            Some(end) => format!("Stops charging at {end}%"),
+            None => "Doesn't charge to 100%".into(),
+        };
+        rows.push(Node::row(
+            vec![
+                Node::column(
+                    vec![
+                        Node::label("Battery conservation", look.style(look.fg, false)),
+                        Node::shrinking(detail, look.sized(0.92, look.dim, false)),
+                    ],
+                    2.0,
+                ),
+                Node::Fill,
+                Node::Toggle(Toggle {
+                    on: c.on,
+                    key: 100,
+                    on_click: Msg::ChargeLimit(!c.on),
+                    accent: look.accent,
+                    off: look.surface,
+                    knob: look.fg,
+                }),
+            ],
+            8.0,
+        ));
     }
     Node::Column(Stack::new(rows, 12.0).padding(PAD).align(Align::Start))
 }

@@ -15,6 +15,7 @@ impl LayoutElement for Win {
 fn opts() -> Options {
     Options {
         default_kind: LayoutKind::MasterStack,
+        global: false,
         master_ratio: 0.5,
         master_count: 1,
         new_is_master: false,
@@ -535,6 +536,39 @@ fn monitors_can_have_their_own_layout() {
     assert!(l.focus_monitor_named("a"));
     assert_eq!(l.active_monitor().unwrap().name, "A");
     assert!(!l.focus_monitor_named("nope"));
+}
+
+#[test]
+fn a_global_layout_changes_everywhere() {
+    let kinds = |l: &Layout<Win>| -> Vec<LayoutKind> {
+        l.monitors()
+            .iter()
+            .flat_map(|m| m.workspaces.iter().map(|w| w.kind))
+            .collect()
+    };
+    let mut l = two_monitors();
+    l.set_layout(LayoutTarget::Set(LayoutKind::Grid));
+    assert_eq!(
+        kinds(&l).iter().filter(|k| **k == LayoutKind::Grid).count(),
+        1,
+        "off: only the focused workspace"
+    );
+
+    // Turned on, the focused workspace's layout spreads.
+    let mut o = opts();
+    o.global = true;
+    l.set_options(o.clone());
+    assert!(kinds(&l).iter().all(|k| *k == LayoutKind::Grid));
+
+    l.set_layout(LayoutTarget::Set(LayoutKind::Monocle));
+    assert!(kinds(&l).iter().all(|k| *k == LayoutKind::Monocle));
+
+    // A monitor plugged in later and new workspaces get it too.
+    l.add_monitor("C", "C", rect(2000, 0, 1000, 800));
+    o.workspaces = 10;
+    l.set_options(o);
+    assert_eq!(kinds(&l).len(), 30);
+    assert!(kinds(&l).iter().all(|k| *k == LayoutKind::Monocle));
 }
 
 fn tiled_order(l: &Layout<Win>, m: usize) -> Vec<u32> {

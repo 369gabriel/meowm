@@ -57,6 +57,43 @@ pub enum Icon {
     Search,
 }
 
+impl Icon {
+    /// What the icon means, for screen readers (when it is all a button
+    /// shows).
+    pub fn description(&self) -> &'static str {
+        match self {
+            Self::Battery { .. } => "Battery",
+            Self::Wifi { .. } => "Wi-Fi",
+            Self::WifiOff => "Wi-Fi off",
+            Self::Ethernet => "Wired network",
+            Self::Bluetooth => "Bluetooth",
+            Self::BluetoothOff => "Bluetooth off",
+            Self::Speaker { muted: true, .. } => "Volume, muted",
+            Self::Speaker { .. } => "Volume",
+            Self::Mic { muted: true } => "Microphone, muted",
+            Self::Mic { .. } => "Microphone",
+            Self::Power => "Power",
+            Self::Reboot => "Reboot",
+            Self::Suspend => "Suspend",
+            Self::Hibernate => "Hibernate",
+            Self::Lock => "Lock",
+            Self::Logout => "Log out",
+            Self::Bolt => "Performance",
+            Self::Leaf => "Power saver",
+            Self::Balance => "Balanced",
+            Self::Check => "Selected",
+            Self::ChevronRight => "More",
+            Self::Close => "Close",
+            Self::Padlock => "Secured",
+            Self::Headphones => "Headphones",
+            Self::Dots => "More",
+            Self::Bell { off: true } => "Notifications, do not disturb",
+            Self::Bell { .. } => "Notifications",
+            Self::Search => "Search",
+        }
+    }
+}
+
 fn stroke(width: f32) -> Stroke {
     Stroke {
         width,

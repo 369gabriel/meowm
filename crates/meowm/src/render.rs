@@ -5,20 +5,21 @@
 //! buffers, one persistent buffer per border side) so the damage tracker
 //! only redraws what actually changed.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 
 use smithay::{
     backend::renderer::{
         ImportAll, Renderer,
         element::{
-            AsRenderElements, Kind,
+            AsRenderElements, Id, Kind,
             memory::MemoryRenderBufferRenderElement,
             solid::{SolidColorBuffer, SolidColorRenderElement},
             surface::{WaylandSurfaceRenderElement, render_elements_from_surface_tree},
             utils::{CropRenderElement, RescaleRenderElement},
         },
+        gles::GlesTexProgram,
     },
-    desktop::{LayerMap, PopupManager, Window, layer_map_for_output},
+    desktop::{LayerMap, LayerSurface, PopupManager, Window, layer_map_for_output},
     input::pointer::{CursorIcon, CursorImageStatus, CursorImageSurfaceData},
     output::Output,
     render_elements,
@@ -29,9 +30,34 @@ use smithay::{
 use crate::{
     anim::lerp,
     layout::{Rect, Tile},
-    shaders::{DecorationCache, MeowRenderer, RoundedSurface, ShaderElement, shaders},
+    shaders::{BlurElement, DecorationCache, MeowRenderer, RoundedSurface, ShaderElement, shaders},
     state::Meow,
+    wallpaper::Backdrop,
 };
+
+/// What blurring needs on one output, looked up once per frame.
+pub struct BlurCtx {
+    backdrop: Backdrop,
+    /// The output's size in pixels, which the backdrop covers.
+    size: Size<i32, Physical>,
+    program: GlesTexProgram,
+    /// Strength-independent; for rules.
+    generation: u64,
+}
+
+/// A window's or layer surface's blur element id and whether its rules
+/// blur it (as of a config generation), kept in its user data.
+#[derive(Default)]
+struct BlurState {
+    id: RefCell<Option<Id>>,
+    rule: Cell<Option<(u64, bool, f32)>>,
+}
+
+impl BlurState {
+    fn id(&self) -> Id {
+        self.id.borrow_mut().get_or_insert_with(Id::new).clone()
+    }
+}
 
 render_elements! {
     pub MeowElement<R> where R: MeowRenderer;
@@ -49,6 +75,9 @@ render_elements! {
     /// A window surface with rounded corners.
     Rounded = RoundedSurface<R>,
     ScaledRounded = RescaleRenderElement<RoundedSurface<R>>,
+    /// The blurred wallpaper behind a window or layer surface.
+    Blur = BlurElement<R>,
+    ScaledBlur = RescaleRenderElement<BlurElement<R>>,
     /// A rounded border or a shadow.
     Shader = ShaderElement,
     ScaledShader = RescaleRenderElement<ShaderElement>,
@@ -115,6 +144,7 @@ fn layer_elements<R>(
     map: &LayerMap,
     layer: Layer,
     scale: Scale<f64>,
+    blur: Option<(&BlurCtx, &meowm_config::Config)>,
     out: &mut Vec<MeowElement<R>>,
 ) where
     R: MeowRenderer,
@@ -126,7 +156,44 @@ fn layer_elements<R>(
         };
         let loc = geo.loc.to_physical_precise_round(scale);
         out.extend(surface.render_elements::<MeowElement<R>>(renderer, loc, scale, 1.0));
+        if let Some((ctx, config)) = blur
+            && let Some(radius) = layer_blur(surface, ctx.generation, config)
+        {
+            let area = Rectangle::new(loc, geo.size.to_physical_precise_round(scale));
+            let state = surface.user_data().get_or_insert(BlurState::default);
+            if let Some(e) = BlurElement::new(
+                renderer,
+                &ctx.backdrop,
+                ctx.size,
+                area,
+                scale,
+                ctx.program.clone(),
+                radius * scale.x as f32,
+                1.0,
+                state.id(),
+            ) {
+                out.push(MeowElement::Blur(e));
+            }
+        }
     }
+}
+
+/// The corner radius to blur behind `surface` with, if its rules blur it.
+fn layer_blur(
+    surface: &LayerSurface,
+    generation: u64,
+    config: &meowm_config::Config,
+) -> Option<f32> {
+    let state = surface.user_data().get_or_insert(BlurState::default);
+    if let Some((g, blur, radius)) = state.rule.get()
+        && g == generation
+    {
+        return blur.then_some(radius);
+    }
+    let rules = config.layer_rules_for(surface.namespace());
+    let radius = f32::from(rules.corner_radius);
+    state.rule.set(Some((generation, rules.blur, radius)));
+    rules.blur.then_some(radius)
 }
 
 /// The four border sides of a window, kept across frames.
@@ -180,9 +247,11 @@ impl Meow {
         // Above everything but the cursor; what's below stays live.
         self.share_picker_elements(renderer, output, &mut elements);
 
+        let blur = self.blur_ctx(renderer, output);
+        let layer_blur = blur.as_ref().map(|b| (b, &self.config));
         let map = layer_map_for_output(output);
         for &layer in self.upper_layers(output) {
-            layer_elements(renderer, &map, layer, scale, &mut elements);
+            layer_elements(renderer, &map, layer, scale, layer_blur, &mut elements);
         }
 
         let now = self.now();
@@ -201,12 +270,21 @@ impl Meow {
                 tiles.insert(floating_from - 1, t);
             }
             for tile in tiles.into_iter().rev() {
-                self.tile_elements(renderer, tile, origin, offset, scale, now, &mut elements);
+                self.tile_elements(
+                    renderer,
+                    tile,
+                    origin,
+                    offset,
+                    scale,
+                    now,
+                    blur.as_ref(),
+                    &mut elements,
+                );
             }
         }
 
         for layer in [Layer::Bottom, Layer::Background] {
-            layer_elements(renderer, &map, layer, scale, &mut elements);
+            layer_elements(renderer, &map, layer, scale, layer_blur, &mut elements);
         }
         if let Some((buffer, px)) = self.wallpaper(output)
             && let Ok(elem) = MemoryRenderBufferRenderElement::from_buffer(
@@ -239,6 +317,7 @@ impl Meow {
         offset: Point<f64, Logical>,
         scale: Scale<f64>,
         now: std::time::Duration,
+        blur: Option<&BlurCtx>,
         out: &mut Vec<MeowElement<R>>,
     ) where
         R: MeowRenderer,
@@ -258,18 +337,47 @@ impl Meow {
         // While the frame and the window's own size differ, cut the window
         // to the frame instead of letting it spill over its neighbours.
         let resizing = frame.size != target.size;
+        let radius = self.corner_radius(tile);
+        let program = if radius > 0.0 || resizing {
+            shaders(renderer.gles()).map(|s| s.rounded.clone())
+        } else {
+            None
+        };
+        let size = tile.window.geometry().size;
+        // A shrinking window that already drew at its new size (floating
+        // one, say): stretched over the frame until the frame gets there,
+        // rather than jumping to that size and sliding inside the frame.
+        // Growing ones are cut to the frame instead.
+        let stretch = (resizing
+            && program.is_some()
+            && size.w > 0
+            && size.h > 0
+            && size.w <= target.size.w
+            && size.h <= target.size.h)
+            .then(|| {
+                let by = |f: i32, t: i32| (f64::from(f) / f64::from(t.max(1))).max(1.0);
+                (
+                    by(frame.size.w, target.size.w),
+                    by(frame.size.h, target.size.h),
+                )
+            })
+            .filter(|&(x, y)| x > 1.0 || y > 1.0);
         // Hug the window's actual size when it is smaller than its frame
         // (terminals round to whole cells).
-        let size = tile.window.geometry().size;
         let inner = Rect::new(
             frame.loc - origin,
-            if size.w > 0 && size.h > 0 {
-                (size.w.min(frame.size.w), size.h.min(frame.size.h)).into()
-            } else {
-                frame.size
+            match stretch {
+                Some((x, y)) => (
+                    ((f64::from(size.w) * x).round() as i32).min(frame.size.w),
+                    ((f64::from(size.h) * y).round() as i32).min(frame.size.h),
+                )
+                    .into(),
+                None if size.w > 0 && size.h > 0 => {
+                    (size.w.min(frame.size.w), size.h.min(frame.size.h)).into()
+                }
+                None => frame.size,
             },
         );
-        let radius = self.corner_radius(tile);
 
         let open = self.open_progress(&tile.window, now);
         let lift = self.drag_lift(&tile.window, now);
@@ -284,11 +392,6 @@ impl Meow {
             local(frame.loc).to_physical_precise_round(scale),
             frame.size.to_physical_precise_round(scale),
         );
-        let program = if radius > 0.0 || resizing {
-            shaders(renderer.gles()).map(|s| s.rounded.clone())
-        } else {
-            None
-        };
 
         let loc = local(frame.loc - tile.window.geometry().loc).to_physical_precise_round(scale);
         let (popups, main) = window_surface_elements(renderer, &tile.window, loc, scale, alpha);
@@ -313,6 +416,13 @@ impl Meow {
                         scale,
                         resizing,
                     );
+                    let r = match stretch {
+                        Some(by) => r.stretched(
+                            local(frame.loc).to_physical_precise_round(scale),
+                            Scale::from(by),
+                        ),
+                        None => r,
+                    };
                     match zoom {
                         None => MeowElement::Rounded(r),
                         Some(z) => MeowElement::ScaledRounded(RescaleRenderElement::from_element(
@@ -339,6 +449,34 @@ impl Meow {
             out.push(e);
         }
 
+        if let Some(ctx) = blur
+            && self.window_blurred(&tile.window, ctx.generation)
+        {
+            let area = Rectangle::new(
+                inner.loc.to_physical_precise_round(scale),
+                inner.size.to_physical_precise_round(scale),
+            );
+            let state = tile.window.user_data().get_or_insert(BlurState::default);
+            if let Some(e) = BlurElement::new(
+                renderer,
+                &ctx.backdrop,
+                ctx.size,
+                area,
+                scale,
+                ctx.program.clone(),
+                (f64::from(radius) * scale.x) as f32,
+                alpha,
+                state.id(),
+            ) {
+                out.push(match zoom {
+                    None => MeowElement::Blur(e),
+                    Some(z) => {
+                        MeowElement::ScaledBlur(RescaleRenderElement::from_element(e, center, z))
+                    }
+                });
+            }
+        }
+
         let focus = self.focus_amount(&tile.window, now);
         let deco = Frame {
             inner,
@@ -349,6 +487,39 @@ impl Meow {
         };
         self.border_elements(renderer, tile, &deco, focus, scale, out);
         self.shadow_elements(renderer, tile, &deco, out);
+    }
+
+    /// What blurring needs on `output`, if anything may be blurred and the
+    /// blurred wallpaper is ready.
+    fn blur_ctx<R: MeowRenderer>(&self, renderer: &mut R, output: &Output) -> Option<BlurCtx> {
+        if !self.blur_in_use() {
+            return None;
+        }
+        let mode = output.current_mode()?;
+        Some(BlurCtx {
+            backdrop: self.backdrop(output)?,
+            size: output.current_transform().transform_size(mode.size),
+            program: shaders(renderer.gles())?.rounded.clone(),
+            generation: self.config_generation,
+        })
+    }
+
+    /// Whether the rules (or `[decoration.blur] enable`) blur `window`.
+    fn window_blurred(&self, window: &Window, generation: u64) -> bool {
+        let state = window.user_data().get_or_insert(BlurState::default);
+        if let Some((g, blur, _)) = state.rule.get()
+            && g == generation
+        {
+            return blur;
+        }
+        let (app_id, title) = crate::state::window_ids(window);
+        let blur = self
+            .config
+            .rules_for(app_id.as_deref(), title.as_deref())
+            .blur
+            .unwrap_or(self.config.decoration.blur.enable);
+        state.rule.set(Some((generation, blur, 0.0)));
+        blur
     }
 
     /// The corner radius of a window, in logical pixels.

@@ -460,6 +460,7 @@ impl State {
                     return Err(format!("{} has no mode {spec}", head.name));
                 }
                 s.mode = spec;
+                s.custom = None;
             }
             OutputChange::Position { x, y } => s.position = Some([x, y]),
             OutputChange::Scale(scale) => {
@@ -476,6 +477,20 @@ impl State {
             OutputChange::Vrr(v) => {
                 s.vrr = parse_enum::<Vrr>(&v)
                     .map_err(|_| format!("unknown vrr setting {v}: off, on or fullscreen"))?;
+            }
+            OutputChange::Mirror(None) => s.mirror = None,
+            OutputChange::Mirror(Some(source)) => {
+                let found = heads.iter().find(|h| {
+                    h.name.eq_ignore_ascii_case(&source)
+                        || h.description.eq_ignore_ascii_case(&source)
+                });
+                match found {
+                    None => return Err(format!("no monitor called {source}")),
+                    Some(h) if h.name == head.name => {
+                        return Err("a monitor can't mirror itself".into());
+                    }
+                    Some(h) => s.mirror = Some(h.name.clone()),
+                }
             }
         }
         if !crate::backend::can_change_outputs(self) {

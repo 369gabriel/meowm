@@ -12,7 +12,7 @@ use crate::services::{
     bluetooth::{Bluetooth, BtPrompt},
     network::{Network, Prompt},
     notifications::Notification,
-    power::{Battery, Capabilities, Profiles},
+    power::{Battery, Capabilities, ChargeLimit, Profiles},
     tray::{MenuItem, TrayItem},
 };
 
@@ -49,6 +49,8 @@ pub enum Msg {
     /// Opens a panel under the clicked button (or closes it, if open).
     Panel(PanelKind),
     SetProfile(String),
+    /// Turns the battery's conservation mode on or off.
+    ChargeLimit(bool),
     /// A power menu entry: runs it, or asks first.
     Power(PowerAction),
     /// Runs the power action being asked about.
@@ -190,6 +192,8 @@ pub struct Model {
 
     pub battery: Option<Battery>,
     pub profiles: Option<Profiles>,
+    /// `None`: the battery can't limit its charge.
+    pub charge_limit: Option<ChargeLimit>,
     pub power: Capabilities,
     /// The power action waiting for confirmation.
     pub confirm: Option<PowerAction>,

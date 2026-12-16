@@ -12,6 +12,7 @@ use smithay::{
         ImportAll, ImportMem, Renderer, RendererSuper, Texture,
         element::{
             Element, Id, Kind, RenderElement, UnderlyingStorage,
+            memory::MemoryRenderBufferRenderElement,
             surface::{WaylandSurfaceRenderElement, WaylandSurfaceTexture},
         },
         gles::{
@@ -20,7 +21,7 @@ use smithay::{
         },
         utils::{CommitCounter, DamageSet, OpaqueRegions},
     },
-    utils::{Buffer, Logical, Physical, Point, Rectangle, Scale, Transform},
+    utils::{Buffer, Logical, Physical, Point, Rectangle, Scale, Size, Transform},
 };
 use tracing::warn;
 
@@ -303,6 +304,9 @@ pub struct RoundedSurface<R: Renderer> {
     /// Set while the frame changes under an unchanged surface (resizing):
     /// the damage tracker can't see that, so the element is new each frame.
     id: Option<Id>,
+    /// Drawn stretched by this much from this point (output-local
+    /// physical), as a shrinking window that is already at its new size.
+    stretch: Option<(Point<i32, Physical>, Scale<f64>)>,
 }
 
 impl<R: Renderer + ImportAll> RoundedSurface<R> {
@@ -325,7 +329,29 @@ impl<R: Renderer + ImportAll> RoundedSurface<R> {
             frame,
             radius,
             id: changing.then(Id::new),
+            stretch: None,
         }
+    }
+
+    /// Draws the surface stretched by `by` away from `origin`
+    /// (output-local physical). Only while the frame changes: the element
+    /// must be new each frame.
+    pub fn stretched(mut self, origin: Point<i32, Physical>, by: Scale<f64>) -> Self {
+        self.id.get_or_insert_with(Id::new);
+        self.stretch = Some((origin, by));
+        self.surface = self.stretch_rect(self.surface);
+        self
+    }
+
+    fn stretch_rect(&self, r: Rectangle<i32, Physical>) -> Rectangle<i32, Physical> {
+        let Some((o, by)) = self.stretch else {
+            return r;
+        };
+        let x = |v: i32| (f64::from(o.x) + f64::from(v - o.x) * by.x).round() as i32;
+        let y = |v: i32| (f64::from(o.y) + f64::from(v - o.y) * by.y).round() as i32;
+        let (x0, y0) = (x(r.loc.x), y(r.loc.y));
+        let (x1, y1) = (x(r.loc.x + r.size.w), y(r.loc.y + r.size.h));
+        Rectangle::new((x0, y0).into(), (x1 - x0, y1 - y0).into())
     }
 }
 
@@ -337,7 +363,7 @@ impl<R: Renderer + ImportAll> Element for RoundedSurface<R> {
         self.inner.current_commit()
     }
     fn location(&self, scale: Scale<f64>) -> Point<i32, Physical> {
-        self.inner.location(scale)
+        self.geometry(scale).loc
     }
     fn src(&self) -> Rectangle<f64, Buffer> {
         self.inner.src()
@@ -346,13 +372,17 @@ impl<R: Renderer + ImportAll> Element for RoundedSurface<R> {
         self.inner.transform()
     }
     fn geometry(&self, scale: Scale<f64>) -> Rectangle<i32, Physical> {
-        self.inner.geometry(scale)
+        self.stretch_rect(self.inner.geometry(scale))
     }
     fn damage_since(
         &self,
         scale: Scale<f64>,
         commit: Option<CommitCounter>,
     ) -> DamageSet<i32, Physical> {
+        if self.stretch.is_some() {
+            let size = self.geometry(scale).size;
+            return DamageSet::from_slice(&[Rectangle::from_size(size)]);
+        }
         self.inner.damage_since(scale, commit)
     }
     fn opaque_regions(&self, _scale: Scale<f64>) -> OpaqueRegions<i32, Physical> {
@@ -388,20 +418,7 @@ where
             // the frame. Rare enough to just leave square.
             return self.inner.draw(frame, src, dst, damage, opaque_regions);
         }
-        // Texture coordinates → pixels in the frame. A texture coordinate v
-        // is (src.loc + t · src.size) / tex_size for t across the surface,
-        // and t across the surface is surface.loc + t · surface.size.
-        let tex = texture.size();
-        let (s, e, f) = (src, self.surface, self.frame);
-        let ax = f64::from(tex.w) * f64::from(e.size.w) / s.size.w.max(1e-6);
-        let ay = f64::from(tex.h) * f64::from(e.size.h) / s.size.h.max(1e-6);
-        let bx = f64::from(e.loc.x - f.loc.x) - s.loc.x * f64::from(e.size.w) / s.size.w.max(1e-6);
-        let by = f64::from(e.loc.y - f.loc.y) - s.loc.y * f64::from(e.size.h) / s.size.h.max(1e-6);
-        let uniforms = vec![
-            Uniform::new("geo_map", [ax as f32, ay as f32, bx as f32, by as f32]),
-            Uniform::new("geo_size", [f.size.w as f32, f.size.h as f32]),
-            Uniform::new("radius", self.radius),
-        ];
+        let uniforms = rounded_uniforms(texture.size(), src, self.surface, self.frame, self.radius);
         R::gles_frame(frame).override_default_tex_program(self.program.clone(), uniforms);
         let result = self.inner.draw(frame, src, dst, damage, opaque_regions);
         R::gles_frame(frame).clear_tex_program_override();
@@ -410,6 +427,155 @@ where
 
     fn underlying_storage(&self, _renderer: &mut R) -> Option<UnderlyingStorage<'_>> {
         // Shown straight on a plane it would lose its corners.
+        None
+    }
+}
+
+/// The rounded program's uniforms for drawing `src` of a `tex`-sized
+/// texture over `surface`, clipped to `frame` (physical pixels).
+fn rounded_uniforms(
+    tex: Size<i32, Buffer>,
+    src: Rectangle<f64, Buffer>,
+    surface: Rectangle<i32, Physical>,
+    frame: Rectangle<i32, Physical>,
+    radius: f32,
+) -> Vec<Uniform<'static>> {
+    // Texture coordinates → pixels in the frame. A texture coordinate v
+    // is (src.loc + t · src.size) / tex_size for t across the surface,
+    // and t across the surface is surface.loc + t · surface.size.
+    let (s, e, f) = (src, surface, frame);
+    let ax = f64::from(tex.w) * f64::from(e.size.w) / s.size.w.max(1e-6);
+    let ay = f64::from(tex.h) * f64::from(e.size.h) / s.size.h.max(1e-6);
+    let bx = f64::from(e.loc.x - f.loc.x) - s.loc.x * f64::from(e.size.w) / s.size.w.max(1e-6);
+    let by = f64::from(e.loc.y - f.loc.y) - s.loc.y * f64::from(e.size.h) / s.size.h.max(1e-6);
+    vec![
+        Uniform::new("geo_map", [ax as f32, ay as f32, bx as f32, by as f32]),
+        Uniform::new("geo_size", [f.size.w as f32, f.size.h as f32]),
+        Uniform::new("radius", radius),
+    ]
+}
+
+/// The blurred wallpaper behind a window or layer surface, cut to its
+/// rounded shape.
+pub struct BlurElement<R: Renderer> {
+    inner: MemoryRenderBufferRenderElement<R>,
+    program: GlesTexProgram,
+    /// The backdrop's size in pixels.
+    tex: Size<i32, Buffer>,
+    frame: Rectangle<i32, Physical>,
+    radius: f32,
+    /// The window's own: elements from one buffer would share its id.
+    id: Id,
+}
+
+impl<R: Renderer> BlurElement<R> {
+    /// `area`: what to cover, output-local physical pixels. `backdrop`
+    /// covers the whole `output_size` (physical).
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(
+        renderer: &mut R,
+        backdrop: &crate::wallpaper::Backdrop,
+        output_size: Size<i32, Physical>,
+        area: Rectangle<i32, Physical>,
+        scale: Scale<f64>,
+        program: GlesTexProgram,
+        radius: f32,
+        alpha: f32,
+        id: Id,
+    ) -> Option<Self>
+    where
+        R: ImportMem,
+        R::TextureId: Send + Clone + 'static,
+    {
+        let fx = f64::from(backdrop.size.w) / f64::from(output_size.w.max(1));
+        let fy = f64::from(backdrop.size.h) / f64::from(output_size.h.max(1));
+        // Inside the backdrop, or its edge would be sampled smeared.
+        let src = Rectangle::<f64, Logical>::new(
+            (f64::from(area.loc.x) * fx, f64::from(area.loc.y) * fy).into(),
+            (f64::from(area.size.w) * fx, f64::from(area.size.h) * fy).into(),
+        );
+        let size = area.size.to_f64().to_logical(scale).to_i32_round();
+        let inner = MemoryRenderBufferRenderElement::from_buffer(
+            renderer,
+            area.loc.to_f64(),
+            &backdrop.buffer,
+            Some(alpha),
+            Some(src),
+            Some(size),
+            Kind::Unspecified,
+        )
+        .ok()?;
+        Some(Self {
+            inner,
+            program,
+            tex: backdrop.size,
+            frame: area,
+            radius,
+            id,
+        })
+    }
+}
+
+impl<R: Renderer> Element for BlurElement<R> {
+    fn id(&self) -> &Id {
+        &self.id
+    }
+    fn current_commit(&self) -> CommitCounter {
+        self.inner.current_commit()
+    }
+    fn location(&self, scale: Scale<f64>) -> Point<i32, Physical> {
+        self.inner.location(scale)
+    }
+    fn src(&self) -> Rectangle<f64, Buffer> {
+        self.inner.src()
+    }
+    fn transform(&self) -> Transform {
+        self.inner.transform()
+    }
+    fn geometry(&self, scale: Scale<f64>) -> Rectangle<i32, Physical> {
+        self.inner.geometry(scale)
+    }
+    fn damage_since(
+        &self,
+        scale: Scale<f64>,
+        commit: Option<CommitCounter>,
+    ) -> DamageSet<i32, Physical> {
+        self.inner.damage_since(scale, commit)
+    }
+    fn opaque_regions(&self, _scale: Scale<f64>) -> OpaqueRegions<i32, Physical> {
+        OpaqueRegions::default()
+    }
+    fn alpha(&self) -> f32 {
+        self.inner.alpha()
+    }
+    fn kind(&self) -> Kind {
+        self.inner.kind()
+    }
+}
+
+impl<R> RenderElement<R> for BlurElement<R>
+where
+    R: MeowRenderer,
+    R::TextureId: Texture + 'static,
+{
+    fn draw(
+        &self,
+        frame: &mut <R as RendererSuper>::Frame<'_, '_>,
+        src: Rectangle<f64, Buffer>,
+        dst: Rectangle<i32, Physical>,
+        damage: &[Rectangle<i32, Physical>],
+        opaque_regions: &[Rectangle<i32, Physical>],
+    ) -> Result<(), <R as RendererSuper>::Error> {
+        // In the element's own (unscaled) space, like the frame: a zoom
+        // around it scales both alike.
+        let uniforms = rounded_uniforms(self.tex, src, self.frame, self.frame, self.radius);
+        R::gles_frame(frame).override_default_tex_program(self.program.clone(), uniforms);
+        let result = self.inner.draw(frame, src, dst, damage, opaque_regions);
+        R::gles_frame(frame).clear_tex_program_override();
+        result
+    }
+
+    fn underlying_storage(&self, _renderer: &mut R) -> Option<UnderlyingStorage<'_>> {
         None
     }
 }

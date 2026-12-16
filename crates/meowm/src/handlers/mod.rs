@@ -2,6 +2,7 @@
 //! [`State`].
 
 mod compositor;
+mod input_method;
 mod layer_shell;
 mod protocols;
 mod session_lock;

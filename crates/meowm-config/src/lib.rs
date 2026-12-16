@@ -39,10 +39,13 @@ pub use input::{
 };
 pub use meowm_ipc::{Action, LayoutKind};
 pub use output::{
-    LidClose, ModeInfo, ModeSpec, OutputConfig, OutputId, OutputSettings, Outputs, Profile, Side,
-    Transform, Vrr, WorkspacePin, name_matches,
+    LidClose, ModeInfo, ModeSpec, Modeline, OutputConfig, OutputId, OutputSettings, Outputs,
+    Profile, Side, Transform, Vrr, WorkspacePin, name_matches,
 };
-pub use rules::{Match, Pattern, ResolvedRules, WindowRule, resolve_rules};
+pub use rules::{
+    LayerRule, Match, Pattern, ResolvedLayerRules, ResolvedRules, WindowRule, resolve_layer_rules,
+    resolve_rules,
+};
 
 /// The commented default config, shipped with meowm.
 pub const DEFAULT_CONFIG: &str = include_str!("../../../resources/default-config.toml");
@@ -71,6 +74,8 @@ pub struct Config {
     pub binds: Binds,
     #[serde(rename = "rule")]
     pub rules: Vec<WindowRule>,
+    #[serde(rename = "layer_rule")]
+    pub layer_rules: Vec<LayerRule>,
     /// `[outputs]`: settings for all monitors.
     pub outputs: Outputs,
     /// `[[output]]`: settings per monitor.
@@ -102,6 +107,7 @@ impl Default for Config {
             shell: shell::Shell::default(),
             binds: default_binds(),
             rules: Vec::new(),
+            layer_rules: Vec::new(),
             outputs: Outputs::default(),
             output: Vec::new(),
             profiles: Vec::new(),
@@ -235,6 +241,8 @@ pub struct Cursor {
 pub struct Layout {
     /// Layout for new workspaces.
     pub default: LayoutKind,
+    /// Changing the layout changes it on every workspace of every monitor.
+    pub global: bool,
     /// Share of the width the master area takes (0.05–0.95).
     #[serde(deserialize_with = "ratio")]
     pub master_ratio: f64,
@@ -255,6 +263,7 @@ impl Default for Layout {
     fn default() -> Self {
         Self {
             default: LayoutKind::MasterStack,
+            global: false,
             master_ratio: 0.55,
             master_count: 1,
             new_is_master: false,
@@ -291,6 +300,30 @@ pub struct Decoration {
     #[serde(deserialize_with = "corner_radius")]
     pub corner_radius: u16,
     pub shadow: Shadow,
+    pub blur: Blur,
+}
+
+/// `[decoration.blur]`: the wallpaper, blurred, behind translucent windows
+/// and layer surfaces (what's behind them is the wallpaper, not other
+/// windows: it is computed once per wallpaper, so it costs nearly nothing).
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Blur {
+    /// For all windows; `[[rule]] blur` picks windows, `[[layer_rule]]
+    /// blur` layer surfaces, either way.
+    pub enable: bool,
+    /// Strength, in logical pixels.
+    #[serde(deserialize_with = "blur_radius")]
+    pub radius: u16,
+}
+
+impl Default for Blur {
+    fn default() -> Self {
+        Self {
+            enable: false,
+            radius: 20,
+        }
+    }
 }
 
 impl Default for Decoration {
@@ -300,6 +333,7 @@ impl Default for Decoration {
             background: Color::rgb(0x1e, 0x1e, 0x2e),
             corner_radius: 8,
             shadow: Shadow::default(),
+            blur: Blur::default(),
         }
     }
 }
@@ -474,6 +508,10 @@ fn corner_radius<'de, D: Deserializer<'de>>(d: D) -> Result<u16, D::Error> {
     ranged(d, 0, 256, "corner_radius")
 }
 
+fn blur_radius<'de, D: Deserializer<'de>>(d: D) -> Result<u16, D::Error> {
+    ranged(d, 1, 200, "radius")
+}
+
 fn shadow_softness<'de, D: Deserializer<'de>>(d: D) -> Result<u16, D::Error> {
     ranged(d, 0, 256, "softness")
 }
@@ -590,6 +628,10 @@ impl Config {
     /// Rules matching a window, combined.
     pub fn rules_for(&self, app_id: Option<&str>, title: Option<&str>) -> ResolvedRules {
         resolve_rules(&self.rules, app_id, title)
+    }
+
+    pub fn layer_rules_for(&self, namespace: &str) -> ResolvedLayerRules {
+        resolve_layer_rules(&self.layer_rules, namespace)
     }
 }
 

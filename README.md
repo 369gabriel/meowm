@@ -10,12 +10,15 @@ Milestones 1 (nested), 2 (real hardware, on a TTY), 3 (desktop protocols
 and IPC), 4 (animations, visuals and gestures) and 5 (built-ins) are done.
 Milestone 6 (the shell: a bar of meowm's own) and 7 (the shell's panels:
 battery, power menu, audio, network, Bluetooth and the tray) are done.
-Milestone 8 (notifications and the app launcher) is built and needs
-testing on a TTY.
+Milestone 8 (notifications and the app launcher) and 9 (polish: blur,
+mirroring, custom modes, input methods, screen readers) are built and
+need testing on a TTY. Tearing for games is not done: the Smithay version
+meowm uses can't flip pages without waiting for the vertical blank.
 
 Windows and layout:
 - xdg-shell windows, popups and dialogs, with server-side borders
-- layouts per workspace: master-stack, monocle, grid and centered-master
+- layouts per workspace: master-stack, monocle, grid and centered-master;
+  or one for all workspaces on every monitor (`layout.global = true`)
 - floating toggle, plus Mod+drag: tiled windows trade places (left) or move
   the master split (right), floating ones move or resize; set
   `drag_tiled = "float"` to float tiles when dragged instead
@@ -38,6 +41,11 @@ On a TTY:
   when it returns, even on another port; pinned workspaces follow their
   monitor
 - closing the laptop lid turns its panel off when another monitor is on
+- mirroring: `mirror = "eDP-1"` in a monitor's `[[output]]` shows that
+  monitor's picture, scaled to fit, instead of a desktop of its own; or at
+  run time, `meowm msg output HDMI-A-1 mirror eDP-1` (`mirror off` stops)
+- modes a monitor doesn't list: `custom_mode = true` with `mode =
+  "2560x1440@75"` (standard CVT timings), or exact timings with `modeline`
 - every libinput setting, per device type and per device, re-applied when
   the config is saved
 - VT switching with Ctrl+Alt+F1…F12; frames drawn only when something changed
@@ -56,6 +64,8 @@ Desktop tools:
 - games: pointer lock and relative motion; touchpad gestures reach apps
 - idle notification and inhibition, shortcut capture for VMs, sandboxed
   (Flatpak) apps kept away from the privileged protocols above
+- input methods (fcitx5, ibus) for apps that support text-input-v3, with
+  the candidate list under the text cursor; virtual keyboards (wtype)
 
 Looks and feel:
 - animations for windows opening, closing, moving and resizing, workspace
@@ -64,6 +74,10 @@ Looks and feel:
   midway, and `slowdown` scales them all
 - rounded corners (`decoration.corner_radius`), borders that follow them,
   and soft shadows (`[decoration.shadow]`)
+- blur behind translucent windows and bars (`[decoration.blur]`, per
+  window with `[[rule]] blur`, per bar or panel with `[[layer_rule]]`). It
+  blurs the wallpaper, not the windows behind, so it costs almost nothing:
+  the blurred copy is made once, when the wallpaper loads
 - touchpad: a 3-finger swipe moves between workspaces, following the
   fingers; a quick flick switches, a slow partial drag snaps back, and the
   ends stretch like a rubber band (`[gestures.workspace_swipe]`)
@@ -99,14 +113,19 @@ The shell (`meowm-shell`, configured in `[shell]` of the same file):
   (`[shell.bar]`); colors in `[shell.theme]`, font and size in `[shell]`
 - drawn by its own small toolkit (`meowm-ui`), on the CPU, at each
   monitor's exact fractional scale; it changes with the config file
+- readable by screen readers (Orca, through AT-SPI): every bar, panel,
+  popup and the launcher list their buttons, switches, sliders and text,
+  and the screen reader can press them
 - a separate process, so a crash in it never takes windows down: meowm
   starts it, restarts it if it exits (waiting longer each time if it keeps
   crashing) and stops it with `enable = false`. On a TTY its log is
   `~/.local/state/meowm/meowm-shell.log`
 - panels, opened from their bar icons (click outside or Escape closes
   them):
-  - battery: level, time left, and the power profile when
-    power-profiles-daemon runs (`[shell.battery]`)
+  - battery: level, time left, the power profile when
+    power-profiles-daemon runs, and a conservation mode switch on laptops
+    whose battery can stop charging early (through UPower 1.90 or later)
+    (`[shell.battery]`)
   - power: lock, log out, suspend, hibernate, reboot, power off, asking
     first for the ones that end the session (`[shell.power]`)
   - audio: output and input volume and mute, the default devices, and the

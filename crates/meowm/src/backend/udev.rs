@@ -34,7 +34,9 @@ use smithay::{
         libinput::{LibinputInputBackend, LibinputSessionInterface},
         renderer::{
             ImportDma, ImportMemWl,
-            element::utils::select_dmabuf_feedback,
+            element::utils::{
+                Relocate, RelocateRenderElement, RescaleRenderElement, select_dmabuf_feedback,
+            },
             gles::GlesRenderer,
             multigpu::{GpuManager, MultiRenderer, gbm::GbmGlesBackend},
         },
@@ -77,6 +79,7 @@ use crate::{
     layout::Rect,
     output::{OutputDescription, arrange, check_arrangement, guess_scale},
     render::MeowElement,
+    shaders::MeowRenderer,
     state::{Meow, State},
 };
 
@@ -147,7 +150,11 @@ struct Surface {
     last_vblank: Option<Duration>,
     /// Consecutive failed frames, to give up instead of spinning.
     failures: u8,
-    global: GlobalId,
+    /// `None` for mirrors, which clients don't see.
+    global: Option<GlobalId>,
+    /// Shows this monitor's picture (by output name) instead of a desktop
+    /// of its own.
+    mirror: Option<String>,
     dmabuf_feedback: Option<SurfaceFeedback>,
     stats: FrameStats,
 }
@@ -308,20 +315,18 @@ impl UdevBackend {
         })
     }
 
+    /// Draws `output` again soon, and the monitors mirroring it.
     pub fn queue_redraw(&mut self, output: &Output) {
-        let Some(surface) = self.surface_mut(output) else {
-            return;
-        };
-        surface.redraw = match std::mem::replace(&mut surface.redraw, RedrawState::Idle) {
-            RedrawState::Idle => RedrawState::Queued,
-            RedrawState::WaitingForVBlank { .. } => RedrawState::WaitingForVBlank {
-                redraw_needed: true,
-            },
-            RedrawState::WaitingForEstimatedVBlank(token) => {
-                RedrawState::WaitingForEstimatedVBlankAndQueued(token)
+        let name = output.name();
+        for surface in self
+            .devices
+            .values_mut()
+            .flat_map(|d| d.surfaces.values_mut())
+        {
+            if surface.output == *output || surface.mirror.as_deref() == Some(name.as_str()) {
+                queue(surface);
             }
-            other => other,
-        };
+        }
     }
 
     /// A renderer on the GPU that composites, for drawing off screen.
@@ -379,6 +384,108 @@ impl UdevBackend {
 }
 
 /// Whether two nodes are the same GPU (a primary and a render node).
+/// Marks a monitor for drawing: now, or after the frame on its way.
+fn queue(surface: &mut Surface) {
+    surface.redraw = match std::mem::replace(&mut surface.redraw, RedrawState::Idle) {
+        RedrawState::Idle => RedrawState::Queued,
+        RedrawState::WaitingForVBlank { .. } => RedrawState::WaitingForVBlank {
+            redraw_needed: true,
+        },
+        RedrawState::WaitingForEstimatedVBlank(token) => {
+            RedrawState::WaitingForEstimatedVBlankAndQueued(token)
+        }
+        other => other,
+    };
+}
+
+/// What a mirror draws: `source`'s picture, scaled to fit `target` and
+/// centered.
+type MirrorElement<R> = RelocateRenderElement<RescaleRenderElement<MeowElement<R>>>;
+
+fn mirror_elements<R>(
+    meow: &Meow,
+    renderer: &mut R,
+    source: &Output,
+    target: &Output,
+) -> Vec<MirrorElement<R>>
+where
+    R: MeowRenderer,
+    R::TextureId: Clone + Send + 'static,
+{
+    let size = |o: &Output| {
+        o.current_mode()
+            .map(|m| o.current_transform().transform_size(m.size))
+            .unwrap_or_default()
+    };
+    let (s, t) = (size(source), size(target));
+    if s.w <= 0 || s.h <= 0 {
+        return Vec::new();
+    }
+    let f = (f64::from(t.w) / f64::from(s.w)).min(f64::from(t.h) / f64::from(s.h));
+    let offset = Point::<i32, Physical>::from((
+        ((f64::from(t.w) - f64::from(s.w) * f) / 2.0).round() as i32,
+        ((f64::from(t.h) - f64::from(s.h) * f) / 2.0).round() as i32,
+    ));
+    meow.render_elements(renderer, source, true)
+        .into_iter()
+        .map(|e| {
+            RelocateRenderElement::from_element(
+                RescaleRenderElement::from_element(e, (0, 0).into(), f),
+                offset,
+                Relocate::Relative,
+            )
+        })
+        .collect()
+}
+
+/// A DRM mode from modeline timings.
+fn drm_mode(m: &meowm_config::Modeline) -> control::Mode {
+    use drm_ffi as ffi;
+    let mut name = [0 as std::ffi::c_char; 32];
+    let text = format!("{}x{}", m.hdisplay, m.vdisplay);
+    for (d, b) in name.iter_mut().zip(text.bytes()) {
+        *d = b as std::ffi::c_char;
+    }
+    let mut flags = if m.hsync_positive {
+        ffi::DRM_MODE_FLAG_PHSYNC
+    } else {
+        ffi::DRM_MODE_FLAG_NHSYNC
+    };
+    flags |= if m.vsync_positive {
+        ffi::DRM_MODE_FLAG_PVSYNC
+    } else {
+        ffi::DRM_MODE_FLAG_NVSYNC
+    };
+    if m.interlace {
+        flags |= ffi::DRM_MODE_FLAG_INTERLACE;
+    }
+    control::Mode::from(ffi::drm_mode_modeinfo {
+        clock: m.clock,
+        hdisplay: m.hdisplay,
+        hsync_start: m.hsync_start,
+        hsync_end: m.hsync_end,
+        htotal: m.htotal,
+        hskew: 0,
+        vdisplay: m.vdisplay,
+        vsync_start: m.vsync_start,
+        vsync_end: m.vsync_end,
+        vtotal: m.vtotal,
+        vscan: 0,
+        vrefresh: m.refresh_mhz().div_ceil(1000),
+        flags,
+        type_: ffi::DRM_MODE_TYPE_USERDEF,
+        name,
+    })
+}
+
+/// The mode the monitor prefers (or its first).
+fn preferred_mode(info: &connector::Info) -> Option<control::Mode> {
+    let modes = drm_info::mode_infos(info);
+    ModeSpec::Preferred
+        .pick(&modes)
+        .and_then(|i| info.modes().get(i).copied())
+}
+
 fn is_same_gpu(a: DrmNode, b: DrmNode) -> bool {
     a.node_with_type(NodeType::Render)
         .and_then(Result::ok)
@@ -411,7 +518,7 @@ pub fn render_screencopies(
     }
 }
 
-impl crate::shaders::MeowRenderer for MultiRenderer<'_, '_, GbmGles, GbmGles> {
+impl MeowRenderer for MultiRenderer<'_, '_, GbmGles, GbmGles> {
     fn gles(&mut self) -> &mut GlesRenderer {
         self.as_mut()
     }
@@ -605,7 +712,7 @@ fn device_removed(state: &mut State, node: DrmNode) {
     if let Some(render_node) = dev.render_node {
         b.gpus.as_mut().remove_node(&render_node);
     }
-    let removed: Vec<(Output, GlobalId)> = dev
+    let removed: Vec<(Output, Option<GlobalId>)> = dev
         .surfaces
         .into_values()
         .map(|s| (s.output, s.global))
@@ -664,6 +771,8 @@ struct Plan {
     scale: f64,
     size: Size<i32, Logical>,
     position: Option<Point<i32, Logical>>,
+    /// The mode is the config's own (modeline or `custom_mode`).
+    custom: bool,
 }
 
 /// Brings the monitors in line with the config and what is connected:
@@ -717,22 +826,60 @@ pub fn apply_outputs(state: &mut State) {
             config.outputs.lid_close,
         );
 
+        // Mirrors show the monitor they copy, if it is on and has a desktop
+        // of its own; otherwise they get one too.
+        let mirror_of: Vec<Option<String>> = (0..connected.len())
+            .map(|i| {
+                let name = settings[i].mirror.as_ref().filter(|_| enabled[i])?;
+                let source = ids.iter().enumerate().position(|(j, id)| {
+                    j != i
+                        && enabled[j]
+                        && settings[j].mirror.is_none()
+                        && meowm_config::name_matches(name, *id)
+                });
+                match source {
+                    Some(j) => Some(connected[j].monitor.connector.clone()),
+                    None => {
+                        warn!(
+                            "{}: can't mirror {name}, which isn't on (or mirrors too)",
+                            connected[i].monitor.connector
+                        );
+                        None
+                    }
+                }
+            })
+            .collect();
+
         let plans: Vec<Plan> = connected
             .iter()
             .enumerate()
             .filter(|(i, _)| enabled[*i])
             .filter_map(|(i, c)| plan(i, c, &settings[i]))
             .collect();
-        let positions = arrange(
+        let is_desktop = |p: &&Plan| mirror_of[p.index].is_none();
+        let mut arranged = arrange(
             &plans
                 .iter()
+                .filter(is_desktop)
                 .map(|p| (p.size, p.position))
                 .collect::<Vec<_>>(),
             config.outputs.auto_arrange,
-        );
+        )
+        .into_iter();
+        let positions: Vec<Point<i32, Logical>> = plans
+            .iter()
+            .map(|p| {
+                if is_desktop(&p) {
+                    arranged.next().unwrap_or_default()
+                } else {
+                    Point::default()
+                }
+            })
+            .collect();
         let placed: Vec<(String, Rect)> = plans
             .iter()
             .zip(&positions)
+            .filter(|(p, _)| is_desktop(p))
             .map(|(p, pos)| {
                 (
                     connected[p.index].monitor.connector.clone(),
@@ -745,18 +892,24 @@ pub fn apply_outputs(state: &mut State) {
         }
 
         // Turn off what's no longer wanted.
-        let wanted: Vec<(DrmNode, connector::Handle, crtc::Handle)> = plans
+        // A monitor that turns into a mirror or back starts over.
+        let wanted: Vec<(DrmNode, connector::Handle, crtc::Handle, bool)> = plans
             .iter()
             .map(|p| {
                 let c = &connected[p.index];
-                (c.node, c.info.handle(), c.crtc)
+                (
+                    c.node,
+                    c.info.handle(),
+                    c.crtc,
+                    mirror_of[p.index].is_some(),
+                )
             })
             .collect();
         let mut removed = Vec::new();
         for (&node, dev) in &mut b.devices {
             let before = dev.surfaces.len();
             dev.surfaces.retain(|conn, s| {
-                let keep = wanted.contains(&(node, *conn, s.crtc));
+                let keep = wanted.contains(&(node, *conn, s.crtc, s.mirror.is_some()));
                 if !keep {
                     removed.push((s.output.clone(), s.global.clone()));
                 }
@@ -811,16 +964,26 @@ pub fn apply_outputs(state: &mut State) {
                 }
                 surface.vrr = s.vrr;
                 surface.background = s.background;
+                surface.mirror = mirror_of[plan.index].clone();
                 crate::wallpaper::set_look(&surface.output, look(s));
                 surface.frame_duration = frame_duration(&surface.mode);
                 let output = surface.output.clone();
                 set_output_state(&output, &surface.mode, plan, position);
+                if surface.mirror.is_some() {
+                    queue(surface);
+                    continue;
+                }
                 meow.output_resized(&output);
                 output
             } else {
-                let Some(output) = enable(meow, b, c, s, plan, position) else {
+                let mirror = mirror_of[plan.index].clone();
+                let is_mirror = mirror.is_some();
+                let Some(output) = enable(meow, b, c, s, plan, position, mirror) else {
                     continue;
                 };
+                if is_mirror {
+                    continue;
+                }
                 output
             };
             meow.layout.set_monitor_layout(&output.name(), s.layout);
@@ -980,14 +1143,20 @@ fn plan(index: usize, c: &Connected, s: &OutputSettings) -> Option<Plan> {
         warn!("{} reports no modes", c.monitor.connector);
         return None;
     }
-    let mode_index = s.mode.pick(&modes).unwrap_or_else(|| {
-        warn!(
-            "{}: mode {} isn't available; using the preferred one",
-            c.monitor.connector, s.mode
-        );
-        ModeSpec::Preferred.pick(&modes).unwrap_or(0)
-    });
-    let mode = c.info.modes()[mode_index];
+    let mode = match &s.custom {
+        Some(custom) => drm_mode(custom),
+        None => {
+            let mode_index = s.mode.pick(&modes).unwrap_or_else(|| {
+                warn!(
+                    "{}: mode {} isn't available; using the preferred one \
+                     (custom_mode = true sets it anyway)",
+                    c.monitor.connector, s.mode
+                );
+                ModeSpec::Preferred.pick(&modes).unwrap_or(0)
+            });
+            c.info.modes()[mode_index]
+        }
+    };
     let (w, h) = mode.size();
     let pixels = Size::<i32, Logical>::from((i32::from(w), i32::from(h)));
     let transform = transform(s.transform);
@@ -1014,6 +1183,7 @@ fn plan(index: usize, c: &Connected, s: &OutputSettings) -> Option<Plan> {
         scale,
         size,
         position: s.position.map(|[x, y]| (x, y).into()),
+        custom: s.custom.is_some(),
     })
 }
 
@@ -1068,6 +1238,7 @@ fn enable(
     s: &OutputSettings,
     plan: &Plan,
     position: Point<i32, Logical>,
+    mirror: Option<String>,
 ) -> Option<Output> {
     let dev = b.devices.get_mut(&c.node)?;
     let conn = c.info.handle();
@@ -1114,19 +1285,31 @@ fn enable(
             return None;
         }
     };
-    let drm_output = match dev.drm.initialize_output::<_, MeowElement<_>>(
-        c.crtc,
-        plan.mode,
-        &[conn],
-        &output,
-        None,
-        &mut renderer,
-        &DrmOutputRenderElements::default(),
-    ) {
-        Ok(o) => o,
-        Err(err) => {
-            warn!("{}: cannot turn it on: {err:?}", mon.connector);
-            return None;
+    let mut mode = plan.mode;
+    let drm_output = loop {
+        match dev.drm.initialize_output::<_, MeowElement<_>>(
+            c.crtc,
+            mode,
+            &[conn],
+            &output,
+            None,
+            &mut renderer,
+            &DrmOutputRenderElements::default(),
+        ) {
+            Ok(o) => break o,
+            Err(err) if plan.custom && mode == plan.mode => {
+                let preferred = preferred_mode(&c.info)?;
+                warn!(
+                    "{}: the custom mode doesn't work ({err:?}); using the preferred one",
+                    mon.connector
+                );
+                mode = preferred;
+                set_output_state(&output, &mode, plan, position);
+            }
+            Err(err) => {
+                warn!("{}: cannot turn it on: {err:?}", mon.connector);
+                return None;
+            }
         }
     };
     drop(renderer);
@@ -1148,27 +1331,32 @@ fn enable(
     });
 
     crate::wallpaper::set_look(&output, look(s));
-    let global = output.create_global::<State>(&meow.display_handle);
+    // Mirrors aren't monitors to clients: nothing can be put on them.
+    let global = mirror
+        .is_none()
+        .then(|| output.create_global::<State>(&meow.display_handle));
+    let is_mirror = mirror.is_some();
     dev.surfaces.insert(
         conn,
         Surface {
             output: output.clone(),
             drm_output,
             crtc: c.crtc,
-            mode: plan.mode,
+            mode,
             vrr: s.vrr,
             vrr_support,
             background: s.background,
             redraw: RedrawState::Queued,
-            frame_duration: frame_duration(&plan.mode),
+            frame_duration: frame_duration(&mode),
             last_vblank: None,
             stats: FrameStats::default(),
             failures: 0,
             global,
+            mirror,
             dmabuf_feedback,
         },
     );
-    let mode = wl_mode(&plan.mode);
+    let mode = wl_mode(&mode);
     info!(
         "{}{}: {}x{}@{:.3} scale {} at {},{}",
         mon.connector,
@@ -1183,14 +1371,21 @@ fn enable(
         position.x,
         position.y,
     );
-    meow.add_output(output.clone());
+    if is_mirror {
+        info!("{}: mirroring", mon.connector);
+    } else {
+        meow.add_output(output.clone());
+    }
     Some(output)
 }
 
 /// Removes an output from the layout and withdraws its global. The
 /// global goes away for good a bit later, so clients binding it right now
 /// don't fail.
-fn output_gone(meow: &mut Meow, output: &Output, global: GlobalId) {
+fn output_gone(meow: &mut Meow, output: &Output, global: Option<GlobalId>) {
+    let Some(global) = global else {
+        return; // A mirror: never added.
+    };
     meow.remove_output(output);
     meow.display_handle.disable_global::<State>(global.clone());
     let _ = meow.loop_handle.insert_source(
@@ -1292,7 +1487,7 @@ fn render(state: &mut State, output: &Output) {
     let Some(id) = output.user_data().get::<UdevOutputId>().copied() else {
         return;
     };
-    let (states, damaged) = {
+    let (states, damaged, mirror) = {
         let State { backend, meow } = &mut *state;
         let Backend::Udev(b) = backend else {
             return;
@@ -1347,25 +1542,43 @@ fn render(state: &mut State, output: &Output) {
             }
         };
 
-        let elements = meow.render_elements(&mut renderer, output, true);
-        let clear = surface
-            .background
-            .unwrap_or(meow.config.decoration.background)
-            .premultiplied();
         let started = Instant::now();
-        let result =
+        let mirror = surface.mirror.is_some();
+        let result = if let Some(source) = &surface.mirror {
+            // Black around the picture, and while the source is missing.
+            let elements = match meow.output_by_name(source).cloned() {
+                Some(source) => mirror_elements(meow, &mut renderer, &source, output),
+                None => Vec::new(),
+            };
             surface
                 .drm_output
-                .render_frame(&mut renderer, &elements, clear, FrameFlags::DEFAULT);
+                .render_frame(
+                    &mut renderer,
+                    &elements,
+                    [0.0, 0.0, 0.0, 1.0],
+                    FrameFlags::DEFAULT,
+                )
+                .map(|r| (r.states, r.is_empty))
+        } else {
+            let elements = meow.render_elements(&mut renderer, output, true);
+            let clear = surface
+                .background
+                .unwrap_or(meow.config.decoration.background)
+                .premultiplied();
+            surface
+                .drm_output
+                .render_frame(&mut renderer, &elements, clear, FrameFlags::DEFAULT)
+                .map(|r| (r.states, r.is_empty))
+        };
         surface.stats.render_max = surface.stats.render_max.max(started.elapsed());
         match result {
-            Ok(result) => {
-                if result.is_empty {
+            Ok((states, is_empty)) => {
+                if is_empty {
                     surface.stats.empty += 1;
                 }
                 surface.stats.report(output);
                 surface.failures = 0;
-                (result.states, !result.is_empty)
+                (states, !is_empty, mirror)
             }
             Err(err) => {
                 surface.failures = surface.failures.saturating_add(1);
@@ -1392,16 +1605,22 @@ fn render(state: &mut State, output: &Output) {
         }
     };
 
-    state.post_render(output, &states);
-    send_dmabuf_feedback(state, output, &id, &states);
+    // A mirror's frame belongs to its source: windows get their frame
+    // callbacks and feedback from that one.
+    if !mirror {
+        state.post_render(output, &states);
+        send_dmabuf_feedback(state, output, &id, &states);
+    }
 
     if damaged {
-        state.screencopy_damaged(output);
-        let feedback = state.take_presentation_feedback(output, &states);
+        let feedback = (!mirror).then(|| {
+            state.screencopy_damaged(output);
+            state.take_presentation_feedback(output, &states)
+        });
         let Some(surface) = udev(state).and_then(|b| b.surface_mut(output)) else {
             return;
         };
-        match surface.drm_output.queue_frame(Some(feedback)) {
+        match surface.drm_output.queue_frame(feedback) {
             Ok(()) => {
                 surface.stats.queued_at = Some(Instant::now());
                 surface.redraw = RedrawState::WaitingForVBlank {

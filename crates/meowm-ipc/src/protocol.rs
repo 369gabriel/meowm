@@ -49,6 +49,8 @@ pub enum OutputChange {
     Transform(String),
     /// `"off"`, `"on"` or `"fullscreen"`.
     Vrr(String),
+    /// Show this other monitor's picture; `None` stops.
+    Mirror(Option<String>),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]

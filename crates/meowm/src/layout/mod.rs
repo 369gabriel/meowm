@@ -28,6 +28,8 @@ pub trait LayoutElement: Clone + PartialEq + std::fmt::Debug {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Options {
     pub default_kind: LayoutKind,
+    /// A layout change applies to every workspace.
+    pub global: bool,
     pub master_ratio: f64,
     pub master_count: u32,
     pub new_is_master: bool,
@@ -44,6 +46,7 @@ impl Options {
         let c = &config.layout;
         Self {
             default_kind: c.default,
+            global: c.global,
             master_ratio: c.master_ratio,
             master_count: c.master_count,
             new_is_master: c.new_is_master,
@@ -162,6 +165,9 @@ pub struct Layout<W> {
     /// Windows with nowhere to go because no monitor is connected, with the
     /// workspace they belong on.
     detached: Vec<(u8, Tile<W>)>,
+    /// With a global layout, the one last chosen: every workspace uses it,
+    /// new ones too.
+    global_kind: Option<LayoutKind>,
 }
 
 impl<W: LayoutElement> Layout<W> {
@@ -171,18 +177,27 @@ impl<W: LayoutElement> Layout<W> {
             active: 0,
             opts,
             detached: Vec::new(),
+            global_kind: None,
         }
     }
 
     /// Applies new settings from a config reload.
     pub fn set_options(&mut self, opts: Options) {
         let old = std::mem::replace(&mut self.opts, opts.clone());
+        // Turning the global layout on spreads the focused workspace's;
+        // a new default (or turning it off) lets workspaces go their own way.
+        if !opts.global || old.default_kind != opts.default_kind {
+            self.global_kind = None;
+        } else if !old.global {
+            self.global_kind = self.active_monitor().map(|m| m.active_workspace().kind);
+        }
+        let global = self.global_kind;
         for mon in &mut self.monitors {
             let want = usize::from(opts.workspaces);
             while mon.workspaces.len() < want {
                 let id = mon.workspaces.len() as u8 + 1;
                 let mut ws = Workspace::new(id, &opts);
-                ws.kind = mon.kind_override.unwrap_or(opts.default_kind);
+                ws.kind = global.or(mon.kind_override).unwrap_or(opts.default_kind);
                 mon.workspaces.push(ws);
             }
             if mon.workspaces.len() > want {
@@ -202,6 +217,9 @@ impl<W: LayoutElement> Layout<W> {
             for ws in &mut mon.workspaces {
                 if old.default_kind != opts.default_kind && mon.kind_override.is_none() {
                     ws.kind = opts.default_kind;
+                }
+                if let Some(kind) = global {
+                    ws.kind = kind;
                 }
                 if old.master_ratio != opts.master_ratio {
                     ws.master_ratio = opts.master_ratio;
@@ -226,6 +244,10 @@ impl<W: LayoutElement> Layout<W> {
             return;
         }
         mon.kind_override = kind;
+        if self.global_kind.is_some() {
+            // The layout chosen for all wins.
+            return;
+        }
         for ws in &mut mon.workspaces {
             ws.kind = kind.unwrap_or(default);
         }
@@ -294,6 +316,11 @@ impl<W: LayoutElement> Layout<W> {
             return;
         }
         let mut mon = Monitor::new(name.to_owned(), key.to_owned(), geometry, &self.opts);
+        if let Some(kind) = self.global_kind {
+            for ws in &mut mon.workspaces {
+                ws.kind = kind;
+            }
+        }
 
         for (id, tile) in self.detached.drain(..) {
             mon.workspace_for_id(id).add(tile, false, false);
@@ -740,14 +767,22 @@ impl<W: LayoutElement> Layout<W> {
     }
 
     pub fn set_layout(&mut self, target: LayoutTarget) {
-        if let Some(ws) = self.active_monitor_mut().map(Monitor::active_workspace_mut) {
-            ws.kind = match target {
-                LayoutTarget::Set(k) => k,
-                LayoutTarget::Next => ws.kind.cycle(true),
-                LayoutTarget::Prev => ws.kind.cycle(false),
-            };
-            self.arrange();
+        let Some(ws) = self.active_monitor_mut().map(Monitor::active_workspace_mut) else {
+            return;
+        };
+        let kind = match target {
+            LayoutTarget::Set(k) => k,
+            LayoutTarget::Next => ws.kind.cycle(true),
+            LayoutTarget::Prev => ws.kind.cycle(false),
+        };
+        ws.kind = kind;
+        if self.opts.global {
+            self.global_kind = Some(kind);
+            for ws in self.monitors.iter_mut().flat_map(|m| &mut m.workspaces) {
+                ws.kind = kind;
+            }
         }
+        self.arrange();
     }
 
     pub fn adjust_master_ratio(&mut self, adjust: Adjust<f64>) {

@@ -1,4 +1,5 @@
-//! Power: the battery (UPower's display device), power profiles
+//! Power: the battery (UPower's display device), its charge limit
+//! (conservation mode, through UPower), power profiles
 //! (power-profiles-daemon, under either of its bus names) and logind's
 //! suspend/hibernate/reboot/power off.
 
@@ -42,6 +43,14 @@ impl BatteryState {
     }
 }
 
+/// Conservation mode: the battery stops charging early to last longer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ChargeLimit {
+    pub on: bool,
+    /// The charge it stops at, when known.
+    pub end: Option<u32>,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Profiles {
     pub active: String,
@@ -80,6 +89,29 @@ trait Device {
     fn time_to_full(&self) -> zbus::Result<i64>;
     #[zbus(property)]
     fn is_present(&self) -> zbus::Result<bool>;
+    #[zbus(property, name = "Type")]
+    fn kind(&self) -> zbus::Result<u32>;
+    #[zbus(property)]
+    fn power_supply(&self) -> zbus::Result<bool>;
+    #[zbus(property)]
+    fn native_path(&self) -> zbus::Result<String>;
+    /// UPower 1.90 and later.
+    #[zbus(property)]
+    fn charge_threshold_supported(&self) -> zbus::Result<bool>;
+    #[zbus(property)]
+    fn charge_threshold_enabled(&self) -> zbus::Result<bool>;
+    #[zbus(property)]
+    fn charge_end_threshold(&self) -> zbus::Result<u32>;
+    fn enable_charge_threshold(&self, enable: bool) -> zbus::Result<()>;
+}
+
+#[zbus::proxy(
+    interface = "org.freedesktop.UPower",
+    default_service = "org.freedesktop.UPower",
+    default_path = "/org/freedesktop/UPower"
+)]
+trait UPower {
+    fn enumerate_devices(&self) -> zbus::Result<Vec<zbus::zvariant::OwnedObjectPath>>;
 }
 
 #[zbus::proxy(
@@ -186,6 +218,94 @@ pub async fn watch_battery(conn: Connection, updates: Updates) {
             return;
         }
     }
+}
+
+/// The laptop's own battery, if UPower can limit its charge.
+async fn limitable_battery(conn: &Connection) -> Option<DeviceProxy<'static>> {
+    let upower = UPowerProxy::new(conn).await.ok()?;
+    for path in upower.enumerate_devices().await.ok()? {
+        let Ok(dev) = DeviceProxy::builder(conn)
+            .path(path)
+            .ok()?
+            .cache_properties(CacheProperties::No)
+            .build()
+            .await
+        else {
+            continue;
+        };
+        // 2: a battery; power_supply: the laptop's, not a mouse's.
+        if dev.kind().await.ok() == Some(2)
+            && dev.power_supply().await.unwrap_or(false)
+            && dev.charge_threshold_supported().await.unwrap_or(false)
+        {
+            return Some(dev);
+        }
+    }
+    None
+}
+
+/// Whether the battery's driver limits charging now (`None`: can't
+/// tell). Read from the kernel, as UPower only knows what it set itself.
+fn kernel_limit(native: &str) -> Option<(bool, Option<u32>)> {
+    if native.is_empty() || native.contains('/') || native.starts_with('.') {
+        return None;
+    }
+    let dir = std::path::Path::new("/sys/class/power_supply").join(native);
+    let end = std::fs::read_to_string(dir.join("charge_control_end_threshold"))
+        .ok()
+        .and_then(|s| s.trim().parse::<u32>().ok());
+    if let Some(end) = end {
+        return Some((end < 100, (end < 100).then_some(end)));
+    }
+    // "Fast Standard [Long_Life]": conservation modes (IdeaPads...).
+    let types = std::fs::read_to_string(dir.join("charge_types")).ok()?;
+    types
+        .contains('[')
+        .then(|| (types.contains("[Long_Life]"), None))
+}
+
+async fn read_limit(dev: &DeviceProxy<'_>) -> Option<ChargeLimit> {
+    let native = dev.native_path().await.unwrap_or_default();
+    if let Some((on, end)) = kernel_limit(&native) {
+        return Some(ChargeLimit { on, end });
+    }
+    let on = dev.charge_threshold_enabled().await.ok()?;
+    let end = dev
+        .charge_end_threshold()
+        .await
+        .ok()
+        .filter(|e| (1..100).contains(e));
+    Some(ChargeLimit { on, end })
+}
+
+pub async fn watch_charge_limit(conn: Connection, updates: Updates) {
+    let Some(dev) = limitable_battery(&conn).await else {
+        debug!("no battery with a charge limit");
+        updates.send(Update::ChargeLimit(None));
+        return;
+    };
+    let path = dev.inner().path().to_string();
+    let mut changes = changes(&conn, "org.freedesktop.UPower", &path).await;
+    let mut last = None;
+    loop {
+        let now = read_limit(&dev).await;
+        if last != Some(now) {
+            last = Some(now);
+            updates.send(Update::ChargeLimit(now));
+        }
+        if !next_change(&mut changes).await {
+            return;
+        }
+    }
+}
+
+pub async fn set_charge_limit(conn: &Connection, on: bool) -> Result<(), String> {
+    let dev = limitable_battery(conn)
+        .await
+        .ok_or("no battery with a charge limit")?;
+    dev.enable_charge_threshold(on)
+        .await
+        .map_err(|e| format!("cannot change the battery's charge limit: {e}"))
 }
 
 /// The daemon under its current name, or its old one.

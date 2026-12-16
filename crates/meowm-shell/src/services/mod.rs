@@ -30,6 +30,8 @@ pub enum Update {
     Battery(Option<power::Battery>),
     /// `None`: no power-profiles daemon.
     Profiles(Option<power::Profiles>),
+    /// `None`: the battery's charge can't be limited.
+    ChargeLimit(Option<power::ChargeLimit>),
     Power(power::Capabilities),
     /// `None`: no sound server (yet).
     Audio(Option<audio::Audio>),
@@ -60,6 +62,7 @@ pub enum Update {
 #[derive(Debug, Clone)]
 pub enum Command {
     SetProfile(String),
+    ChargeLimit(bool),
     Power(power::Action),
     Audio(audio::AudioCommand),
     Net(network::NetCommand),
@@ -198,6 +201,9 @@ fn run(updates: Updates, commands: async_channel::Receiver<Command>, agents: Age
                     (Command::SetProfile(p), Some(system), _) => {
                         power::set_profile(system, &p).await
                     }
+                    (Command::ChargeLimit(on), Some(system), _) => {
+                        power::set_charge_limit(system, on).await
+                    }
                     (Command::Power(a), Some(system), _) => power::act(system, a).await,
                     (Command::Net(c), Some(system), _) => network::command(system, &agent, c).await,
                     (Command::Bt(c), Some(system), _) => bluetooth::command(system, &bt, c).await,
@@ -227,6 +233,8 @@ async fn start_system(
         ex.spawn(power::watch_battery(system.clone(), updates.clone()))
             .detach();
         ex.spawn(power::watch_profiles(system.clone(), updates.clone()))
+            .detach();
+        ex.spawn(power::watch_charge_limit(system.clone(), updates.clone()))
             .detach();
         ex.spawn(power::capabilities(system.clone(), updates.clone()))
             .detach();

@@ -24,6 +24,8 @@ libc = "0.2"
 # Connector scanning only; monitor names come from libdisplay-info 0.3, the
 # version nixpkgs builds niri with, so names match niri's.
 smithay-drm-extras = { version = "0.1", default-features = false }
+# Same crate smithay uses; for custom modes (modelines).
+drm-ffi = "0.9"
 libdisplay-info = "0.3"
 # Same crate smithay uses; adds libinput 1.21 settings and udev properties.
 input = { version = "0.9", default-features = false, features = ["libinput_1_21", "udev"] }

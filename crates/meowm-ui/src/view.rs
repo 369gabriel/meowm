@@ -367,9 +367,43 @@ impl<M> Region<M> {
     }
 }
 
+/// What a screen reader is told about one thing on screen.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Access {
+    /// The widget's key; text gets one of its own.
+    pub key: u64,
+    pub role: AccessRole,
+    /// What it says (a button's labels, a field's placeholder...).
+    pub name: String,
+    pub rect: Rect,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum AccessRole {
+    Text,
+    Button,
+    Toggle {
+        on: bool,
+    },
+    /// 0..=1.
+    Slider {
+        value: f32,
+    },
+    Field {
+        text: String,
+        password: bool,
+        focused: bool,
+    },
+}
+
+/// Keys of text, apart from widgets' own.
+const TEXT_KEYS: u64 = 1 << 62;
+
 pub struct Scene<M> {
     pub ops: Vec<Op>,
     pub regions: Vec<Region<M>>,
+    /// For screen readers, in reading order.
+    pub access: Vec<Access>,
     /// The laid out size.
     pub size: (f32, f32),
 }
@@ -379,12 +413,65 @@ impl<M> Default for Scene<M> {
         Self {
             ops: Vec::new(),
             regions: Vec::new(),
+            access: Vec::new(),
             size: (0.0, 0.0),
         }
     }
 }
 
 impl<M> Scene<M> {
+    /// Text read out where it is; inside a button it names the button.
+    fn access_text(&mut self, button: Option<usize>, text: &str, rect: Rect) {
+        if text.trim().is_empty() {
+            return;
+        }
+        match button {
+            Some(b) => {
+                let name = &mut self.access[b].name;
+                if !name.is_empty() {
+                    name.push(' ');
+                }
+                name.push_str(text.trim());
+            }
+            None => {
+                let key = TEXT_KEYS + self.access.len() as u64;
+                self.access.push(Access {
+                    key,
+                    role: AccessRole::Text,
+                    name: text.trim().to_owned(),
+                    rect,
+                });
+            }
+        }
+    }
+
+    /// Toggles and sliders have no text of their own: they take the
+    /// text just before them on their row ("Do not disturb [toggle]").
+    fn name_controls(&mut self) {
+        for i in 0..self.access.len() {
+            let a = &self.access[i];
+            if !a.name.is_empty()
+                || !matches!(
+                    a.role,
+                    AccessRole::Toggle { .. } | AccessRole::Slider { .. }
+                )
+            {
+                continue;
+            }
+            let mid = a.rect.y + a.rect.h / 2.0;
+            let name = self.access[..i]
+                .iter()
+                .rev()
+                .find(|t| {
+                    t.role == AccessRole::Text && t.rect.y <= mid && mid <= t.rect.y + t.rect.h
+                })
+                .map(|t| t.name.clone());
+            if let Some(name) = name {
+                self.access[i].name = name;
+            }
+        }
+    }
+
     pub fn region_at(&self, x: f32, y: f32) -> Option<&Region<M>> {
         self.regions.iter().rev().find(|r| r.rect.contains(x, y))
     }
@@ -406,6 +493,11 @@ struct Ctx<'a, F> {
     fonts: &'a mut F,
     scale: f32,
     hovered: Option<u64>,
+    /// The access node of the button being placed, which text inside it
+    /// names.
+    button: Option<usize>,
+    /// What the first icon in that button means.
+    icon: Option<&'static str>,
 }
 
 impl<F: Fonts> Ctx<'_, F> {
@@ -526,6 +618,7 @@ impl<F: Fonts> Ctx<'_, F> {
                 let lh = self.fonts.line_height(p.style);
                 let width = self.s(p.width).min(rect.w);
                 let lines = wrap(self.fonts, &p.text, p.style, width, p.max_lines);
+                scene.access_text(self.button, &lines.join(" "), rect);
                 for (i, text) in lines.into_iter().enumerate() {
                     scene.ops.push(Op::Text {
                         x: rect.x,
@@ -543,6 +636,8 @@ impl<F: Fonts> Ctx<'_, F> {
                 if w > rect.w + 0.5 {
                     text = self.fonts.ellipsize(&text, l.style, rect.w);
                 }
+                // The whole text, even where cut short on screen.
+                scene.access_text(self.button, &l.text, rect);
                 if !text.is_empty() {
                     scene.ops.push(Op::Text {
                         x: rect.x,
@@ -554,6 +649,9 @@ impl<F: Fonts> Ctx<'_, F> {
                 }
             }
             Node::Icon { icon, size, color } => {
+                if self.button.is_some() && self.icon.is_none() {
+                    self.icon = Some(icon.description());
+                }
                 let v = self.s(*size).round();
                 scene.ops.push(Op::Icon {
                     rect: Rect {
@@ -706,7 +804,9 @@ impl<F: Fonts> Ctx<'_, F> {
                 };
                 // Before the child's, so buttons inside it come later and
                 // win in `region_at`.
-                if b.on_click.is_some() || b.on_scroll.is_some() || b.on_secondary.is_some() {
+                let active =
+                    b.on_click.is_some() || b.on_scroll.is_some() || b.on_secondary.is_some();
+                if active {
                     scene.regions.push(Region {
                         rect,
                         key: b.key,
@@ -715,8 +815,32 @@ impl<F: Fonts> Ctx<'_, F> {
                         on_scroll: b.on_scroll.clone(),
                         on_drag: None,
                     });
+                    let me = scene.access.len();
+                    let outer = (self.button.replace(me), self.icon.take());
+                    scene.access.push(Access {
+                        key: b.key,
+                        role: AccessRole::Button,
+                        name: String::new(),
+                        rect,
+                    });
+                    self.place(&b.child, child, scene);
+                    // The icon tells what the text is about ("Wi-Fi",
+                    // "Volume"), unless the text says it already; alone,
+                    // it is the name (power, close...).
+                    if let Some(icon) = self.icon {
+                        let name = &mut scene.access[me].name;
+                        if !name.to_lowercase().contains(&icon.to_lowercase()) {
+                            *name = if name.is_empty() {
+                                icon.to_owned()
+                            } else {
+                                format!("{icon} {name}")
+                            };
+                        }
+                    }
+                    (self.button, self.icon) = outer;
+                } else {
+                    self.place(&b.child, child, scene);
                 }
-                self.place(&b.child, child, scene);
             }
             Node::Toggle(t) => {
                 let size = self.measure(node);
@@ -742,6 +866,12 @@ impl<F: Fonts> Ctx<'_, F> {
                     },
                     color: t.knob,
                     radius: d / 2.0,
+                });
+                scene.access.push(Access {
+                    key: t.key,
+                    role: AccessRole::Toggle { on: t.on },
+                    name: String::new(),
+                    rect: r,
                 });
                 scene.regions.push(Region {
                     rect: r,
@@ -786,6 +916,12 @@ impl<F: Fonts> Ctx<'_, F> {
                     color: sl.accent,
                     radius: knob / 2.0,
                 });
+                scene.access.push(Access {
+                    key: sl.key,
+                    role: AccessRole::Slider { value: v },
+                    name: String::new(),
+                    rect,
+                });
                 let step = 0.05;
                 let f = sl.on_change.clone();
                 scene.regions.push(Region {
@@ -819,6 +955,20 @@ impl<F: Fonts> Ctx<'_, F> {
     }
 
     fn place_field<M: Clone>(&mut self, fld: &Field<M>, rect: Rect, scene: &mut Scene<M>) {
+        scene.access.push(Access {
+            key: fld.key,
+            role: AccessRole::Field {
+                text: if fld.password {
+                    "•".repeat(fld.text.chars().count())
+                } else {
+                    fld.text.clone()
+                },
+                password: fld.password,
+                focused: fld.focused,
+            },
+            name: fld.placeholder.clone(),
+            rect,
+        });
         let radius = self.s(fld.radius);
         scene.ops.push(Op::Fill {
             rect,
@@ -1015,6 +1165,8 @@ pub fn layout_bar<M: Clone>(
         fonts,
         scale,
         hovered,
+        button: None,
+        icon: None,
     };
     let pad = padding * scale;
     let gap = spacing * scale;
@@ -1052,6 +1204,7 @@ pub fn layout_bar<M: Clone>(
     ctx.place(left, rect(pad, left_w), &mut scene);
     ctx.place(center, rect(cx, center_w), &mut scene);
     ctx.place(right, rect(width - pad - right_w, right_w), &mut scene);
+    scene.name_controls();
     scene
 }
 
@@ -1069,6 +1222,8 @@ pub fn layout_panel<M: Clone>(
         fonts,
         scale,
         hovered,
+        button: None,
+        icon: None,
     };
     let size = ctx.measure(root);
     let height = size.h.min(max_height).max(1.0).ceil();
@@ -1086,6 +1241,7 @@ pub fn layout_panel<M: Clone>(
         },
         &mut scene,
     );
+    scene.name_controls();
     scene
 }
 
@@ -1095,6 +1251,8 @@ pub fn measure<M>(fonts: &mut impl Fonts, root: &Node<M>, scale: f32) -> (f32, f
         fonts,
         scale,
         hovered: None,
+        button: None,
+        icon: None,
     };
     let s = ctx.measure(root);
     (s.w, s.h)
@@ -1292,6 +1450,53 @@ mod tests {
         b.padding = (5.0, 0.0);
         b.hover = Some(Color::rgb(1, 1, 1));
         Node::button(b)
+    }
+
+    #[test]
+    fn screen_readers_get_names_and_roles() {
+        let toggle = Node::Toggle(Toggle {
+            on: true,
+            key: 7,
+            on_click: 7,
+            accent: Color::rgb(1, 1, 1),
+            off: Color::rgb(0, 0, 0),
+            knob: Color::rgb(2, 2, 2),
+        });
+        let mut close = Button::new(
+            Node::Icon {
+                icon: crate::Icon::Close,
+                size: 12.0,
+                color: Color::rgb(1, 1, 1),
+            },
+            9,
+        );
+        close.on_click = Some(9);
+        let root = Node::column(
+            vec![
+                Node::row(
+                    vec![Node::label("Do not disturb", S), Node::Fill, toggle],
+                    0.0,
+                ),
+                button("Clear all", 3),
+                Node::button(close),
+            ],
+            0.0,
+        );
+        let scene = layout_panel(&mut Mono, &root, 300.0, 500.0, 1.0, None);
+        let got: Vec<(AccessRole, &str)> = scene
+            .access
+            .iter()
+            .map(|a| (a.role.clone(), a.name.as_str()))
+            .collect();
+        assert_eq!(
+            got,
+            [
+                (AccessRole::Text, "Do not disturb"),
+                (AccessRole::Toggle { on: true }, "Do not disturb"),
+                (AccessRole::Button, "Clear all"),
+                (AccessRole::Button, "Close"),
+            ]
+        );
     }
 
     #[test]

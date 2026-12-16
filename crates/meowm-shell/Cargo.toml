@@ -1,0 +1,18 @@
+[package]
+name = "meowm-shell"
+description = "meowm's bar (and later panels): a separate process the compositor supervises"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+meowm-config.workspace = true
+meowm-ipc.workspace = true
+meowm-ui = { path = "../meowm-ui" }
+serde_json.workspace = true
+tracing.workspace = true
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+tiny-skia = "0.11"
+libc = "0.2"
+smithay-client-toolkit = { version = "0.20", default-features = false, features = ["calloop"] }
+wayland-protocols = { version = "0.32", features = ["client", "staging"] }

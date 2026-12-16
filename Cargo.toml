@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/meowm-ipc", "crates/meowm-config", "crates/meowm-ui"]
+members = ["crates/meowm-ipc", "crates/meowm-config", "crates/meowm-ui", "crates/meowm-shell"]
 
 [workspace.package]
 version = "0.1.0"

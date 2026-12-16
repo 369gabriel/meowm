@@ -1,0 +1,12 @@
+[package]
+name = "meowm-config"
+description = "meowm configuration schema, defaults and parsing"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+meowm-ipc.workspace = true
+serde.workspace = true
+toml.workspace = true
+regex-lite = "0.1"

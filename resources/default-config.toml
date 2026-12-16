@@ -1,0 +1,444 @@
+# meowm configuration
+#
+# Location: ~/.config/meowm/meowm.toml (or $XDG_CONFIG_HOME/meowm/meowm.toml).
+# Every key is optional. Anything you leave out uses the value shown here.
+# Unknown keys are reported as errors, so typos never pass silently.
+#
+# meowm reloads this file as soon as you save it. If the new version has an
+# error, the previous config stays active and the error (with its line and
+# column) is logged. Check a file without applying it: `meowm validate`.
+
+[general]
+# Command line run by the `spawn-terminal` action.
+terminal = "kitty"
+
+# The key `Mod` stands for in [binds]: "super", "alt", "ctrl" or "shift".
+mod_key = "super"
+# `Mod` when meowm runs as a window inside another compositor, which usually
+# keeps Super for itself.
+mod_key_nested = "alt"
+
+# Focus the window under the pointer as the pointer moves.
+focus_follows_mouse = false
+
+# Mod+dragging a tiled window. "swap": it stays tiled; left-drag trades places
+# with the window under the pointer (also across monitors), right-drag moves
+# the split between master and stack. "float": it starts floating and follows
+# the pointer. Floating windows always just move or resize.
+drag_tiled = "swap"
+
+# Ask apps not to draw their own title bars (server-side decorations).
+prefer_no_csd = true
+
+# Start from the built-in bindings listed under [binds] below; your own [binds]
+# entries are laid over them. Set to false to start from an empty table.
+default_binds = true
+
+# Shell commands run once when meowm starts.
+autostart = []
+
+# Extra environment variables for every program meowm starts.
+[environment]
+# QT_QPA_PLATFORM = "wayland"
+
+[input.keyboard]
+# xkb settings. Empty values use the system defaults.
+layout = ""              # e.g. "br" or "us,br"
+variant = ""
+model = ""
+rules = ""
+options = ""             # e.g. "grp:alt_shift_toggle,compose:ralt"
+repeat_delay = 600       # milliseconds before a held key repeats
+repeat_rate = 25         # repeats per second; 0 disables repeat
+numlock = false          # turn Num Lock on at startup
+
+# Pointer devices. Settings go per device type: [input.touchpad],
+# [input.mouse], [input.trackpoint], [input.trackball], [input.tablet],
+# [input.touch]. Anything left out keeps the device's own default.
+#
+# [input.touchpad]
+# tap = true
+# tap_button_map = "lrm"            # or "lmr"
+# tap_drag = true
+# drag_lock = "off"                 # "off", "timeout" or "sticky"
+# natural_scroll = true
+# accel_profile = "adaptive"        # or "flat"
+# accel_speed = 0.2                 # -1 to 1
+# scroll_method = "two-finger"      # "two-finger", "edge", "on-button-down", "none"
+# scroll_factor = 1.0               # multiplies scroll distance, 0 to 10
+# click_method = "clickfinger"      # or "button-areas"
+# clickfinger_button_map = "lrm"
+# middle_emulation = false
+# disable_while_typing = true
+# disable_while_trackpointing = true
+# send_events = "enabled"           # or "disabled", "disabled-on-external-mouse"
+# left_handed = false
+#
+# [input.mouse]
+# accel_profile = "flat"
+# scroll_button = 274               # evdev code, for scroll_method = "on-button-down"
+# scroll_button_lock = false
+# rotation = 0                      # degrees, clockwise
+#
+# [input.tablet]
+# map_to_output = "eDP-1"
+# calibration_matrix = [1.0, 0.0, 0.0, 0.0, 1.0, 0.0]
+#
+# One device, by the name libinput gives it (see `libinput list-devices`).
+# Its settings are laid over its type's.
+# [input.device."Logitech G Pro"]
+# accel_speed = -0.2
+
+[cursor]
+# theme = "Adwaita"      # unset: $XCURSOR_THEME, then "default"
+# size = 24              # unset: $XCURSOR_SIZE, then 24
+
+[layout]
+# Layout for new workspaces: "master-stack", "monocle", "grid" or
+# "centered-master". Switch per workspace with the `layout` action.
+default = "master-stack"
+master_ratio = 0.55      # share of the width taken by the master area
+master_count = 1         # windows in the master area
+new_is_master = false    # new windows become the master instead of stacking
+smart_gaps = false       # no gaps when a workspace shows a single window
+workspaces = 9           # workspaces per monitor
+
+[layout.gaps]
+inner = 6                # between windows
+outer = 6                # between windows and the monitor edge
+
+[decoration]
+background = "#1e1e2e"   # behind everything
+corner_radius = 8        # rounded window corners, logical pixels; 0 = square
+
+[decoration.border]
+width = 2                # logical pixels; 0 turns borders off
+active = "#cba6f7"
+inactive = "#313244"
+urgent = "#f38ba8"
+
+[decoration.shadow]
+enable = true
+floating_only = false    # only under floating windows
+softness = 10            # how far it fades out
+spread = 5               # how much bigger than the window
+offset = [0, 5]          # [x, y]; positive y is lower
+color = "#00000077"
+
+[wallpaper]
+# path = "~/Pictures/wallpaper.jpg"  # PNG, JPEG or WebP; unset = background color
+mode = "fill"            # "fill" (crop to cover), "fit" (whole image),
+                         # "stretch", "center" or "tile"
+
+[idle]
+# After this long without input (e.g. "30s", "5m", "1h"; unset = never).
+# Apps playing video can hold these off (idle inhibit).
+# dim = "4m"
+# lock = "5m"
+# screen_off = "6m"
+# suspend = "30m"
+locker = ["swaylock", "-f"]  # also used by the lock action
+lock_before_sleep = false    # lock before suspend or lid close, so the
+                             # computer wakes up locked
+dim_amount = 0.5             # how dark dimming makes the screens
+
+[xwayland]
+# X11 apps run through xwayland-satellite, started only when one opens.
+# Changing these needs a restart.
+enable = true
+path = "xwayland-satellite"
+
+[shell]
+# meowm-shell draws the bar. meowm starts it, and restarts it if it crashes.
+enable = true
+path = "meowm-shell"      # a bare name is looked for next to meowm, then in PATH
+font = "sans-serif"       # any installed family, e.g. "Inter"
+font_size = 13.0          # logical pixels
+
+[shell.theme]
+background = "#11111be6"
+foreground = "#cdd6f4"
+dim = "#6c7086"           # empty workspaces, secondary text
+# accent = "#cba6f7"      # active workspace; unset = decoration.border.active
+hover = "#ffffff1a"
+radius = 6.0
+
+[shell.bar]
+enable = true
+position = "top"          # or "bottom"
+height = 30
+outputs = []              # monitors with a bar; empty = all
+# Modules: workspaces, layout, title, clock
+left = ["workspaces", "layout", "title"]
+center = ["clock"]
+right = []
+padding = 6
+spacing = 12
+
+[shell.workspaces]
+show_empty = false        # the active workspace always shows
+
+[shell.title]
+max_length = 80
+
+[shell.clock]
+format = "%a %d %b  %H:%M"   # strftime; add %S to tick every second
+
+[osd]
+enable = true            # popup for volume and brightness keys
+timeout_ms = 1500
+
+[screenshot]
+# Taken with the screenshot action: "screenshot region" (drag a rectangle,
+# click a window, or Enter for the whole monitor; Escape cancels),
+# "screenshot window" (the focused one) or "screenshot output".
+path = "~/Pictures/Screenshots/Screenshot from %Y-%m-%d %H-%M-%S.png"
+save = true              # write the PNG to path (strftime fields allowed)
+copy = true              # put it on the clipboard
+
+# Each animation is a spring or an easing curve, and each takes a duration:
+#   spring = { damping_ratio = 1.0, duration_ms = 300 }
+#     damping_ratio 1 settles without bouncing (below 1 bounces). Springs
+#     keep their speed when the target changes midway, so hammering keys
+#     never makes things jump. Instead of duration_ms a spring can take a
+#     stiffness (higher is faster), as in niri: stiffness = 800.
+#   curve = "ease-out-cubic", duration_ms = 200
+#     curves: "linear", "ease-out-quad", "ease-out-cubic", "ease-out-expo",
+#     or [x1, y1, x2, y2] for a cubic-bezier.
+# Any table can set just some keys and keep the rest: `duration_ms = 500`
+# alone makes that animation slower, spring or curve; `enable = false`
+# turns it off.
+[animations]
+enable = true
+slowdown = 1.0           # multiplies every duration: 2 = slower, 0.5 = faster
+
+[animations.window_open]       # grows and fades in
+curve = "ease-out-expo"
+duration_ms = 150
+
+[animations.window_close]      # shrinks and fades out
+curve = "ease-out-quad"
+duration_ms = 150
+
+[animations.window_movement]   # moving and resizing when the layout changes
+spring = { damping_ratio = 1.0, duration_ms = 300 }
+
+[animations.workspace_switch]  # sliding between workspaces; settling after a swipe
+spring = { damping_ratio = 1.0, duration_ms = 300 }
+
+[animations.focus_ring]        # border color when focus moves
+curve = "ease-out-cubic"
+duration_ms = 100
+
+[animations.window_drag]       # a window being dragged with Mod+mouse
+curve = "ease-out-cubic"
+duration_ms = 150
+scale = 0.95                   # its size while dragged (0.5 - 1)
+opacity = 0.8                  # its opacity while dragged (0.1 - 1)
+
+# Touchpad gestures. Swipes, pinches and holds that neither this section nor
+# [binds] uses go to the app under the pointer (pinch-to-zoom in browsers).
+[gestures.workspace_swipe]
+enable = true
+fingers = 3              # 3, 4 or 5
+direction = "horizontal" # or "vertical"
+natural = true           # workspaces follow the fingers, like scrolling
+sensitivity = 1.0        # how far they move per finger distance
+
+# Window rules apply when a window opens. Every pattern given in `match` must
+# match (regular expressions). Later rules override earlier ones.
+#
+# [[rule]]
+# match = { app_id = "^firefox$", title = "^Picture-in-Picture$" }
+# floating = true
+# size = [480, 270]
+#
+# [[rule]]
+# match = { app_id = "^(pavucontrol|nm-connection-editor)$" }
+# floating = true
+#
+# Available settings: floating, fullscreen, workspace, size, no_focus.
+
+# Monitors. Name one by its connector ("eDP-1", "DP-2", "HDMI-A-1") or by its
+# description, "make model serial", which stays the same on any port.
+# `meowm outputs` lists both for every connected monitor, with its modes.
+# Positions are in logical pixels (after scaling) in one shared space.
+#
+# [outputs]
+# auto_arrange = "right"            # where monitors with no position go:
+#                                   # "right", "left", "below", "above"
+# lid_close = "disable-internal"    # or "suspend", "ignore"
+#                                   # (logind still suspends on its own when
+#                                   # no other monitor is connected)
+# focus_at_startup = "DP-2"
+#
+# [[output]]
+# name = "LG Electronics LG ULTRAGEAR 606AZFM93011"
+# mode = "1920x1080@179.961"        # or "WxH", "preferred", "highest-refresh",
+#                                   # "highest-resolution"
+# position = [0, 0]
+# scale = 1.0                       # unset: chosen from the pixel density
+# transform = "normal"              # "90", "180", "270", "flipped", "flipped-90"...
+# vrr = "off"                       # "on", or "fullscreen" (only for fullscreen windows)
+# enabled = true
+# background = "#1e1e2e"
+# wallpaper = "~/Pictures/lg.jpg"   # this monitor's own wallpaper
+# layout = "master-stack"           # layout for this monitor's workspaces
+#
+# A profile applies when exactly its monitors are connected. Its
+# [[profile.output]] entries are laid over the [[output]] ones.
+# [[profile]]
+# name = "laptop-only"
+# outputs = ["eDP-1"]
+#
+# [[profile.output]]
+# name = "eDP-1"
+# position = [0, 0]
+# scale = 1.0
+#
+# Keep a workspace on one monitor; it goes back there when reconnected.
+# [[workspace]]
+# id = 1
+# output = "DP-2"
+
+# Keybindings: "Modifiers+Key" = "action".
+#
+# Modifiers: Mod (see general.mod_key), Super, Alt, Ctrl, Shift.
+# Keys are xkb keysym names: a, 1, Return, Tab, Print, XF86AudioRaiseVolume...
+# Mouse: WheelScrollUp/Down/Left/Right (one notch each), MouseMiddle,
+# MouseBack, MouseForward; MouseLeft and MouseRight need a modifier.
+# Touchpad: swipe:<3-5 fingers>:<up|down|left|right>, pinch:<2-5>:<in|out>,
+# hold:<1-5>; each fires once per gesture, e.g. "swipe:4:up" = "spawn wofi".
+# Write a binding as a table for extra options:
+#   "Mod+Q" = { action = "close", repeat = false, allow_when_locked = false }
+# Unbind a default with "none".
+#
+# While the screen is locked only allow_when_locked bindings work (and
+# Ctrl+Alt+Fn). If the locker crashes, the session stays locked; a new
+# locker takes over, so a binding like this one gets you back in:
+#   "Mod+Alt+L" = { action = "spawn swaylock", allow_when_locked = true }
+# swaylock needs a PAM service (/etc/pam.d/swaylock) or it refuses every
+# password; on NixOS add `security.pam.services.swaylock = {};`.
+#
+# Actions:
+#   spawn <program> [args...]     run a program directly
+#   spawn-sh <command line>       run through `sh -c`
+#   spawn-terminal                run general.terminal
+#   close | quit | reload-config
+#   focus <left|right|up|down|next|prev|master>
+#   move <left|right|up|down|next|prev|master>   swap with that window
+#   swap-master                   swap the focused window with the master
+#   workspace <N|next|prev|last>
+#   move-to-workspace <N|next|prev|last>
+#   toggle-floating | toggle-fullscreen
+#   layout <master-stack|monocle|grid|centered-master|next|prev>
+#   master-ratio <0.5|+0.05|-0.05>
+#   master-count <1|+1|-1>
+#   focus-monitor <dir or name> | move-to-monitor <dir> | move-workspace-to-monitor <dir>
+#   screenshot <region|window|output>
+#   volume <+5|-5|50> | mute | mic-mute | brightness <+5|-5|50>
+#   media <play-pause|play|pause|stop|next|previous>
+#   lock | power-off-monitors | suspend
+[binds]
+"Mod+Return" = "spawn-terminal"
+"Mod+Q" = "close"
+"Mod+Shift+E" = "quit"
+"Mod+Shift+R" = "reload-config"
+
+"Mod+V" = "toggle-floating"
+"Mod+F" = "toggle-fullscreen"
+"Mod+Space" = "layout next"
+"Mod+Shift+Space" = "layout prev"
+"Mod+Shift+Return" = "swap-master"
+"Mod+Minus" = "master-ratio -0.05"
+"Mod+Equal" = "master-ratio +0.05"
+"Mod+Comma" = "master-count +1"
+"Mod+Period" = "master-count -1"
+
+"Mod+H" = "focus left"
+"Mod+J" = "focus down"
+"Mod+K" = "focus up"
+"Mod+L" = "focus right"
+"Mod+Left" = "focus left"
+"Mod+Down" = "focus down"
+"Mod+Up" = "focus up"
+"Mod+Right" = "focus right"
+
+"Mod+Ctrl+H" = "move left"
+"Mod+Ctrl+J" = "move down"
+"Mod+Ctrl+K" = "move up"
+"Mod+Ctrl+L" = "move right"
+"Mod+Ctrl+Left" = "move left"
+"Mod+Ctrl+Down" = "move down"
+"Mod+Ctrl+Up" = "move up"
+"Mod+Ctrl+Right" = "move right"
+
+"Mod+Shift+H" = "focus-monitor left"
+"Mod+Shift+J" = "focus-monitor down"
+"Mod+Shift+K" = "focus-monitor up"
+"Mod+Shift+L" = "focus-monitor right"
+"Mod+Shift+Left" = "focus-monitor left"
+"Mod+Shift+Down" = "focus-monitor down"
+"Mod+Shift+Up" = "focus-monitor up"
+"Mod+Shift+Right" = "focus-monitor right"
+
+"Mod+Shift+Ctrl+H" = "move-to-monitor left"
+"Mod+Shift+Ctrl+J" = "move-to-monitor down"
+"Mod+Shift+Ctrl+K" = "move-to-monitor up"
+"Mod+Shift+Ctrl+L" = "move-to-monitor right"
+"Mod+Shift+Ctrl+Left" = "move-to-monitor left"
+"Mod+Shift+Ctrl+Down" = "move-to-monitor down"
+"Mod+Shift+Ctrl+Up" = "move-to-monitor up"
+"Mod+Shift+Ctrl+Right" = "move-to-monitor right"
+
+"Mod+Tab" = "workspace last"
+"Mod+Page_Down" = "workspace next"
+"Mod+Page_Up" = "workspace prev"
+"Mod+U" = "workspace next"
+"Mod+I" = "workspace prev"
+"Mod+Ctrl+Page_Down" = "move-to-workspace next"
+"Mod+Ctrl+Page_Up" = "move-to-workspace prev"
+"Mod+Ctrl+U" = "move-to-workspace next"
+"Mod+Ctrl+I" = "move-to-workspace prev"
+"Mod+WheelScrollDown" = "workspace next"
+"Mod+WheelScrollUp" = "workspace prev"
+"Mod+Ctrl+WheelScrollDown" = "move-to-workspace next"
+"Mod+Ctrl+WheelScrollUp" = "move-to-workspace prev"
+
+"Print" = { action = "screenshot region", repeat = false }
+"Ctrl+Print" = { action = "screenshot output", repeat = false }
+"Alt+Print" = { action = "screenshot window", repeat = false }
+"Mod+Alt+L" = { action = "lock", repeat = false }
+
+# Media keys, handled by meowm itself (no wpctl/playerctl/brightnessctl).
+# They work on the lock screen too.
+"XF86AudioRaiseVolume" = { action = "volume +5", allow_when_locked = true }
+"XF86AudioLowerVolume" = { action = "volume -5", allow_when_locked = true }
+"XF86AudioMute" = { action = "mute", repeat = false, allow_when_locked = true }
+"XF86AudioMicMute" = { action = "mic-mute", repeat = false, allow_when_locked = true }
+"XF86AudioPlay" = { action = "media play-pause", repeat = false, allow_when_locked = true }
+"XF86AudioPause" = { action = "media play-pause", repeat = false, allow_when_locked = true }
+"XF86AudioStop" = { action = "media stop", repeat = false, allow_when_locked = true }
+"XF86AudioNext" = { action = "media next", repeat = false, allow_when_locked = true }
+"XF86AudioPrev" = { action = "media previous", repeat = false, allow_when_locked = true }
+"XF86MonBrightnessUp" = { action = "brightness +5", allow_when_locked = true }
+"XF86MonBrightnessDown" = { action = "brightness -5", allow_when_locked = true }
+
+"Mod+1" = "workspace 1"
+"Mod+2" = "workspace 2"
+"Mod+3" = "workspace 3"
+"Mod+4" = "workspace 4"
+"Mod+5" = "workspace 5"
+"Mod+6" = "workspace 6"
+"Mod+7" = "workspace 7"
+"Mod+8" = "workspace 8"
+"Mod+9" = "workspace 9"
+"Mod+Shift+1" = "move-to-workspace 1"
+"Mod+Shift+2" = "move-to-workspace 2"
+"Mod+Shift+3" = "move-to-workspace 3"
+"Mod+Shift+4" = "move-to-workspace 4"
+"Mod+Shift+5" = "move-to-workspace 5"
+"Mod+Shift+6" = "move-to-workspace 6"
+"Mod+Shift+7" = "move-to-workspace 7"
+"Mod+Shift+8" = "move-to-workspace 8"
+"Mod+Shift+9" = "move-to-workspace 9"

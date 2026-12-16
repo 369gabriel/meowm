@@ -1,0 +1,783 @@
+//! The meowm configuration: schema, defaults and parsing.
+//!
+//! The file lives at `$XDG_CONFIG_HOME/meowm/meowm.toml`. Every key is
+//! optional; anything left out takes the default shown in
+//! `resources/default-config.toml`. Unknown keys are errors, so typos are
+//! reported instead of silently ignored.
+
+mod animations;
+mod binds;
+mod color;
+mod gestures;
+mod idle;
+mod input;
+mod output;
+mod rules;
+pub mod shell;
+
+use std::{
+    collections::BTreeMap,
+    fmt,
+    path::{Path, PathBuf},
+};
+
+use serde::{Deserialize, Deserializer};
+
+pub use animations::{
+    Animation, AnimationKind, Animations, Curve, Spring, WindowDrag, stiffness_for,
+};
+pub use binds::{
+    Bind, Binds, Dir, KeyCombo, Mods, MouseButton, PinchDir, Trigger, default_bind_pairs,
+    default_binds, merge_binds,
+};
+pub use color::Color;
+pub use gestures::{Gestures, SwipeAxis, WorkspaceSwipe};
+pub use idle::{Idle, parse_duration};
+pub use input::{
+    AccelProfile, ButtonMap, ClickMethod, DeviceKind, DeviceSettings, DragLock, Input,
+    ScrollMethod, SendEvents,
+};
+pub use meowm_ipc::{Action, LayoutKind};
+pub use output::{
+    LidClose, ModeInfo, ModeSpec, OutputConfig, OutputId, OutputSettings, Outputs, Profile, Side,
+    Transform, Vrr, WorkspacePin, name_matches,
+};
+pub use rules::{Match, Pattern, ResolvedRules, WindowRule, resolve_rules};
+
+/// The commented default config, shipped with meowm.
+pub const DEFAULT_CONFIG: &str = include_str!("../../../resources/default-config.toml");
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Config {
+    pub general: General,
+    /// Extra environment variables for everything meowm starts.
+    pub environment: BTreeMap<String, String>,
+    pub input: Input,
+    pub cursor: Cursor,
+    pub layout: Layout,
+    pub decoration: Decoration,
+    pub animations: Animations,
+    pub gestures: Gestures,
+    pub wallpaper: Wallpaper,
+    pub screenshot: Screenshot,
+    pub idle: Idle,
+    pub osd: Osd,
+    pub xwayland: Xwayland,
+    pub shell: shell::Shell,
+    /// Key combo → binding. After [`Config::parse`] this holds the final
+    /// table: defaults (if enabled) with the user's entries laid over them.
+    #[serde(default)]
+    pub binds: Binds,
+    #[serde(rename = "rule")]
+    pub rules: Vec<WindowRule>,
+    /// `[outputs]`: settings for all monitors.
+    pub outputs: Outputs,
+    /// `[[output]]`: settings per monitor.
+    pub output: Vec<OutputConfig>,
+    /// `[[profile]]`: settings per set of connected monitors.
+    #[serde(rename = "profile")]
+    pub profiles: Vec<Profile>,
+    /// `[[workspace]]`: workspaces kept on a given monitor.
+    #[serde(rename = "workspace")]
+    pub workspaces: Vec<WorkspacePin>,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            general: General::default(),
+            environment: BTreeMap::new(),
+            input: Input::default(),
+            cursor: Cursor::default(),
+            layout: Layout::default(),
+            decoration: Decoration::default(),
+            animations: Animations::default(),
+            gestures: Gestures::default(),
+            wallpaper: Wallpaper::default(),
+            screenshot: Screenshot::default(),
+            idle: Idle::default(),
+            osd: Osd::default(),
+            xwayland: Xwayland::default(),
+            shell: shell::Shell::default(),
+            binds: default_binds(),
+            rules: Vec::new(),
+            outputs: Outputs::default(),
+            output: Vec::new(),
+            profiles: Vec::new(),
+            workspaces: Vec::new(),
+        }
+    }
+}
+
+/// Which key `Mod` means in bindings.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ModKey {
+    Super,
+    Alt,
+    Ctrl,
+    Shift,
+}
+
+impl ModKey {
+    pub const fn mods(self) -> Mods {
+        match self {
+            Self::Super => Mods::SUPER,
+            Self::Alt => Mods::ALT,
+            Self::Ctrl => Mods::CTRL,
+            Self::Shift => Mods::SHIFT,
+        }
+    }
+}
+
+/// What Mod+dragging a tiled window does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum DragTiled {
+    /// It stays tiled: Mod+left-drag trades places with the window under the
+    /// pointer (on any monitor), Mod+right-drag moves the split between the
+    /// master and the stack.
+    Swap,
+    /// It starts floating and follows the pointer.
+    Float,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct General {
+    /// Command line run by `spawn-terminal`.
+    pub terminal: String,
+    /// What `Mod` means in bindings.
+    pub mod_key: ModKey,
+    /// What `Mod` means when meowm runs as a window inside another compositor
+    /// (which usually keeps Super for itself).
+    pub mod_key_nested: ModKey,
+    /// Focus the window under the pointer when the pointer moves.
+    pub focus_follows_mouse: bool,
+    /// What Mod+dragging a tiled window does.
+    pub drag_tiled: DragTiled,
+    /// Ask clients to draw no decorations of their own.
+    pub prefer_no_csd: bool,
+    /// Start from the built-in bindings (the user's `[binds]` are laid over
+    /// them). Set to false to start from an empty table.
+    pub default_binds: bool,
+    /// Shell commands run once at startup.
+    pub autostart: Vec<String>,
+}
+
+impl Default for General {
+    fn default() -> Self {
+        Self {
+            terminal: "kitty".into(),
+            mod_key: ModKey::Super,
+            mod_key_nested: ModKey::Alt,
+            focus_follows_mouse: false,
+            drag_tiled: DragTiled::Swap,
+            prefer_no_csd: true,
+            default_binds: true,
+            autostart: Vec::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Keyboard {
+    /// xkb layout(s), comma separated. Empty means the system default.
+    pub layout: String,
+    pub variant: String,
+    pub model: String,
+    pub rules: String,
+    /// xkb options, e.g. `"grp:alt_shift_toggle,compose:ralt"`.
+    pub options: String,
+    /// Milliseconds before a held key starts repeating.
+    #[serde(deserialize_with = "repeat_delay")]
+    pub repeat_delay: u32,
+    /// Repeats per second (0 disables repeat).
+    #[serde(deserialize_with = "repeat_rate")]
+    pub repeat_rate: u32,
+    /// Turn Num Lock on at startup.
+    pub numlock: bool,
+}
+
+impl Default for Keyboard {
+    fn default() -> Self {
+        Self {
+            layout: String::new(),
+            variant: String::new(),
+            model: String::new(),
+            rules: String::new(),
+            options: String::new(),
+            repeat_delay: 600,
+            repeat_rate: 25,
+            numlock: false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Cursor {
+    /// xcursor theme. Unset: `$XCURSOR_THEME`, then `default`.
+    pub theme: Option<String>,
+    /// Cursor size in logical pixels. Unset: `$XCURSOR_SIZE`, then 24.
+    pub size: Option<u32>,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Layout {
+    /// Layout for new workspaces.
+    pub default: LayoutKind,
+    /// Share of the width the master area takes (0.05–0.95).
+    #[serde(deserialize_with = "ratio")]
+    pub master_ratio: f64,
+    /// How many windows sit in the master area.
+    #[serde(deserialize_with = "master_count")]
+    pub master_count: u32,
+    /// New windows become the master instead of joining the stack.
+    pub new_is_master: bool,
+    pub gaps: Gaps,
+    /// No gaps when a workspace shows a single window.
+    pub smart_gaps: bool,
+    /// Workspaces per monitor.
+    #[serde(deserialize_with = "workspace_count")]
+    pub workspaces: u8,
+}
+
+impl Default for Layout {
+    fn default() -> Self {
+        Self {
+            default: LayoutKind::MasterStack,
+            master_ratio: 0.55,
+            master_count: 1,
+            new_is_master: false,
+            gaps: Gaps::default(),
+            smart_gaps: false,
+            workspaces: 9,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Gaps {
+    /// Between windows.
+    pub inner: u16,
+    /// Between windows and the monitor edge.
+    pub outer: u16,
+}
+
+impl Default for Gaps {
+    fn default() -> Self {
+        Self { inner: 6, outer: 6 }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Decoration {
+    pub border: Border,
+    /// Color behind everything (until a wallpaper is set).
+    pub background: Color,
+    /// Rounds window corners (and their borders), in logical pixels; 0 keeps
+    /// them square. Fullscreen windows are never rounded.
+    #[serde(deserialize_with = "corner_radius")]
+    pub corner_radius: u16,
+    pub shadow: Shadow,
+}
+
+impl Default for Decoration {
+    fn default() -> Self {
+        Self {
+            border: Border::default(),
+            background: Color::rgb(0x1e, 0x1e, 0x2e),
+            corner_radius: 8,
+            shadow: Shadow::default(),
+        }
+    }
+}
+
+/// `[wallpaper]`: an image behind everything.
+#[derive(Debug, Clone, PartialEq, Deserialize, Default)]
+#[serde(default, deny_unknown_fields)]
+pub struct Wallpaper {
+    /// PNG, JPEG or WebP; `~` is your home. Unset: just the background
+    /// color. `[[output]] wallpaper = "..."` sets one per monitor.
+    pub path: Option<String>,
+    pub mode: WallpaperMode,
+}
+
+/// `[xwayland]`: X11 apps, through xwayland-satellite.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Xwayland {
+    pub enable: bool,
+    /// The xwayland-satellite program (0.7 or newer). It only starts when
+    /// an X11 app does.
+    pub path: String,
+}
+
+impl Default for Xwayland {
+    fn default() -> Self {
+        Self {
+            enable: true,
+            path: "xwayland-satellite".into(),
+        }
+    }
+}
+
+/// `[osd]`: the volume and brightness popup.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Osd {
+    pub enable: bool,
+    /// How long it stays after the last change, in milliseconds.
+    pub timeout_ms: u32,
+}
+
+impl Default for Osd {
+    fn default() -> Self {
+        Self {
+            enable: true,
+            timeout_ms: 1500,
+        }
+    }
+}
+
+/// `[screenshot]`: where screenshots go.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Screenshot {
+    /// File name, with strftime fields (`%Y-%m-%d`...) for the time; `~`
+    /// is your home. Folders are created as needed.
+    pub path: String,
+    /// Save to `path`.
+    pub save: bool,
+    /// Copy to the clipboard.
+    pub copy: bool,
+}
+
+impl Default for Screenshot {
+    fn default() -> Self {
+        Self {
+            path: "~/Pictures/Screenshots/Screenshot from %Y-%m-%d %H-%M-%S.png".into(),
+            save: true,
+            copy: true,
+        }
+    }
+}
+
+/// How a wallpaper is fitted to a monitor.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum WallpaperMode {
+    /// Cover the whole monitor, cropping what sticks out.
+    #[default]
+    Fill,
+    /// Show the whole image, with the background color around it.
+    Fit,
+    /// Stretch to the monitor, ignoring the image's proportions.
+    Stretch,
+    /// Unscaled, in the middle.
+    Center,
+    /// Unscaled, repeated from the top-left corner.
+    Tile,
+}
+
+/// `path` with a leading `~` replaced by the home directory.
+pub fn expand_home(path: &str) -> PathBuf {
+    match path.strip_prefix('~') {
+        Some(rest) if rest.is_empty() || rest.starts_with('/') => {
+            let home = std::env::var_os("HOME")
+                .map(PathBuf::from)
+                .unwrap_or_default();
+            home.join(rest.trim_start_matches('/'))
+        }
+        _ => PathBuf::from(path),
+    }
+}
+
+/// A soft shadow under windows.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Shadow {
+    pub enable: bool,
+    /// Only under floating windows (tiled ones sit side by side).
+    pub floating_only: bool,
+    /// How far the shadow fades out, in logical pixels.
+    #[serde(deserialize_with = "shadow_softness")]
+    pub softness: u16,
+    /// How much bigger than the window the shadow is.
+    #[serde(deserialize_with = "shadow_spread")]
+    pub spread: i16,
+    /// Shift `[x, y]`; positive y puts the shadow lower, as if lit from above.
+    pub offset: [i16; 2],
+    pub color: Color,
+}
+
+impl Default for Shadow {
+    fn default() -> Self {
+        Self {
+            enable: true,
+            floating_only: false,
+            softness: 10,
+            spread: 5,
+            offset: [0, 5],
+            color: Color::rgba(0, 0, 0, 0x77),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Border {
+    /// Width in logical pixels; 0 disables borders.
+    pub width: u16,
+    pub active: Color,
+    pub inactive: Color,
+    pub urgent: Color,
+}
+
+impl Default for Border {
+    fn default() -> Self {
+        Self {
+            width: 2,
+            active: Color::rgb(0xcb, 0xa6, 0xf7),
+            inactive: Color::rgb(0x31, 0x32, 0x44),
+            urgent: Color::rgb(0xf3, 0x8b, 0xa8),
+        }
+    }
+}
+
+fn ranged<'de, D, T>(d: D, lo: T, hi: T, what: &str) -> Result<T, D::Error>
+where
+    D: Deserializer<'de>,
+    T: Deserialize<'de> + PartialOrd + fmt::Display + Copy,
+{
+    let v = T::deserialize(d)?;
+    if v < lo || v > hi {
+        return Err(serde::de::Error::custom(format!(
+            "{what} must be between {lo} and {hi}, got {v}"
+        )));
+    }
+    Ok(v)
+}
+
+fn corner_radius<'de, D: Deserializer<'de>>(d: D) -> Result<u16, D::Error> {
+    ranged(d, 0, 256, "corner_radius")
+}
+
+fn shadow_softness<'de, D: Deserializer<'de>>(d: D) -> Result<u16, D::Error> {
+    ranged(d, 0, 256, "softness")
+}
+
+fn shadow_spread<'de, D: Deserializer<'de>>(d: D) -> Result<i16, D::Error> {
+    ranged(d, -128, 128, "spread")
+}
+
+fn ratio<'de, D: Deserializer<'de>>(d: D) -> Result<f64, D::Error> {
+    ranged(d, 0.05, 0.95, "master_ratio")
+}
+
+fn master_count<'de, D: Deserializer<'de>>(d: D) -> Result<u32, D::Error> {
+    ranged(d, 0, 64, "master_count")
+}
+
+fn workspace_count<'de, D: Deserializer<'de>>(d: D) -> Result<u8, D::Error> {
+    ranged(d, 1, 64, "workspaces")
+}
+
+fn repeat_delay<'de, D: Deserializer<'de>>(d: D) -> Result<u32, D::Error> {
+    ranged(d, 0, 10_000, "repeat_delay")
+}
+
+fn repeat_rate<'de, D: Deserializer<'de>>(d: D) -> Result<u32, D::Error> {
+    ranged(d, 0, 1_000, "repeat_rate")
+}
+
+/// A config that could not be loaded, with the location of the problem.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConfigError {
+    pub path: Option<PathBuf>,
+    /// 1-based line and column, when known.
+    pub location: Option<(usize, usize)>,
+    /// One-line description, for notifications.
+    pub message: String,
+    /// Multi-line description with the offending source line, for terminals.
+    pub detail: String,
+}
+
+impl fmt::Display for ConfigError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if let Some(path) = &self.path {
+            write!(f, "{}", path.display())?;
+            if let Some((line, col)) = self.location {
+                write!(f, ":{line}:{col}")?;
+            }
+            write!(f, ": ")?;
+        } else if let Some((line, col)) = self.location {
+            write!(f, "line {line}, column {col}: ")?;
+        }
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for ConfigError {}
+
+impl Config {
+    /// Parses a config file's text and resolves the final binding table.
+    pub fn parse(text: &str) -> Result<Self, ConfigError> {
+        let mut config: Config = toml::from_str(text).map_err(|e| {
+            let location = e.span().map(|span| line_col(text, span.start));
+            ConfigError {
+                path: None,
+                location,
+                message: e.message().trim().to_owned(),
+                detail: e.to_string().trim_end().to_owned(),
+            }
+        })?;
+
+        let user = std::mem::take(&mut config.binds);
+        let base = if config.general.default_binds {
+            default_binds()
+        } else {
+            Binds::new()
+        };
+        config.binds = merge_binds(base, user);
+        config
+            .validate_outputs()
+            .and_then(|()| config.shell.validate())
+            .map_err(|message| ConfigError {
+                path: None,
+                location: None,
+                detail: message.clone(),
+                message,
+            })?;
+        Ok(config)
+    }
+
+    /// Reads and parses the file at `path`.
+    pub fn load(path: &Path) -> Result<Self, ConfigError> {
+        let text = std::fs::read_to_string(path).map_err(|e| ConfigError {
+            path: Some(path.to_owned()),
+            location: None,
+            message: format!("cannot read the file: {e}"),
+            detail: format!("cannot read the file: {e}"),
+        })?;
+        Self::parse(&text).map_err(|mut e| {
+            e.path = Some(path.to_owned());
+            e
+        })
+    }
+
+    /// `$XDG_CONFIG_HOME/meowm/meowm.toml`, falling back to `~/.config`.
+    pub fn default_path() -> PathBuf {
+        let base = std::env::var_os("XDG_CONFIG_HOME")
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+            .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))
+            .unwrap_or_else(|| PathBuf::from("/etc/xdg"));
+        base.join("meowm").join("meowm.toml")
+    }
+
+    /// Rules matching a window, combined.
+    pub fn rules_for(&self, app_id: Option<&str>, title: Option<&str>) -> ResolvedRules {
+        resolve_rules(&self.rules, app_id, title)
+    }
+}
+
+fn line_col(text: &str, offset: usize) -> (usize, usize) {
+    let before = &text[..offset.min(text.len())];
+    let line = before.matches('\n').count() + 1;
+    let col = before.rsplit('\n').next().map_or(0, |l| l.chars().count()) + 1;
+    (line, col)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn default_file_matches_built_in_defaults() {
+        let parsed = Config::parse(DEFAULT_CONFIG).unwrap_or_else(|e| panic!("{}", e.detail));
+        assert_eq!(parsed, Config::default());
+    }
+
+    #[test]
+    fn default_file_lists_every_default_bind() {
+        // With the built-in defaults off, the file alone must still produce
+        // the full default table, so it documents every binding.
+        let text = DEFAULT_CONFIG.replace("default_binds = true", "default_binds = false");
+        assert_ne!(
+            text, DEFAULT_CONFIG,
+            "default config must set default_binds"
+        );
+        let parsed = Config::parse(&text).unwrap();
+        assert_eq!(parsed.binds, default_binds());
+    }
+
+    #[test]
+    fn default_file_examples_are_valid() {
+        // Uncomment the example settings (`# key = …`, `# [table]`), not
+        // the prose, and check that the result still parses.
+        let uncommented: String = DEFAULT_CONFIG
+            .lines()
+            .map(|line| {
+                let Some(rest) = line.strip_prefix("# ") else {
+                    return format!("{line}\n");
+                };
+                let key = rest.split(" = ").next().unwrap_or("");
+                let is_setting = rest.contains(" = ")
+                    && !key.is_empty()
+                    && key.chars().all(|c| {
+                        c.is_ascii_lowercase()
+                            || c == '_'
+                            || c == '"'
+                            || c == '+'
+                            || c.is_ascii_alphanumeric()
+                    });
+                let is_table = rest.starts_with('[') && rest.trim_end().ends_with(']');
+                if is_table || is_setting {
+                    format!("{rest}\n")
+                } else {
+                    format!("{line}\n")
+                }
+            })
+            .collect();
+        assert!(
+            uncommented.contains("\n[[profile.output]]\n"),
+            "examples were not uncommented"
+        );
+        let c = Config::parse(&uncommented).unwrap_or_else(|e| panic!("{}", e.detail));
+        assert!(!c.output.is_empty() && !c.profiles.is_empty() && !c.rules.is_empty());
+        assert!(c.input.touchpad.tap.is_some());
+    }
+
+    #[test]
+    fn empty_config_is_default() {
+        assert_eq!(Config::parse("").unwrap(), Config::default());
+    }
+
+    #[test]
+    fn partial_config_keeps_other_defaults() {
+        let c = Config::parse(
+            r#"
+            [layout]
+            master_ratio = 0.6
+            gaps = { inner = 1 }
+
+            [input.keyboard]
+            layout = "br"
+            "#,
+        )
+        .unwrap();
+        assert_eq!(c.layout.master_ratio, 0.6);
+        assert_eq!(c.layout.gaps, Gaps { inner: 1, outer: 6 });
+        assert_eq!(c.input.keyboard.layout, "br");
+        assert_eq!(c.input.keyboard.repeat_rate, 25);
+        assert_eq!(c.binds, default_binds());
+    }
+
+    #[test]
+    fn decoration_settings() {
+        let c = Config::parse(
+            r##"
+            [decoration]
+            corner_radius = 0
+            shadow = { enable = false, offset = [2, -3], color = "#0008" }
+            "##,
+        )
+        .unwrap();
+        assert_eq!(c.decoration.corner_radius, 0);
+        assert!(!c.decoration.shadow.enable);
+        assert_eq!(c.decoration.shadow.offset, [2, -3]);
+        assert_eq!(c.decoration.shadow.color, Color::rgba(0, 0, 0, 0x88));
+        assert_eq!(c.decoration.shadow.softness, 10);
+        assert!(Config::parse("[decoration]\ncorner_radius = 1000").is_err());
+        assert!(Config::parse("[decoration.shadow]\nspread = -500").is_err());
+    }
+
+    #[test]
+    fn user_binds_layer_over_defaults() {
+        let c = Config::parse(
+            r#"
+            [binds]
+            "Mod+Q" = "none"
+            "Mod+Return" = { action = "spawn foot", repeat = false }
+            "XF86AudioMute" = { action = "spawn-sh wpctl set-mute @DEFAULT_AUDIO_SINK@ toggle", allow_when_locked = true }
+            "#,
+        )
+        .unwrap();
+        assert!(!c.binds.contains_key(&"Mod+Q".parse().unwrap()));
+        let ret = &c.binds[&"Mod+Return".parse().unwrap()];
+        assert_eq!(ret.action, "spawn foot".parse().unwrap());
+        assert!(!ret.repeat);
+        assert!(c.binds[&"XF86AudioMute".parse().unwrap()].allow_when_locked);
+    }
+
+    #[test]
+    fn default_binds_can_be_disabled() {
+        let c = Config::parse(
+            r#"
+            [general]
+            default_binds = false
+
+            [binds]
+            "Mod+Return" = "spawn-terminal"
+            "#,
+        )
+        .unwrap();
+        assert_eq!(c.binds.len(), 1);
+    }
+
+    #[test]
+    fn errors_point_at_the_problem() {
+        let text = "[layout]\nmaster_ratio = 0.55\ngapz = 3\n";
+        let e = Config::parse(text).unwrap_err();
+        assert_eq!(e.location.map(|l| l.0), Some(3));
+        assert!(e.message.contains("gapz"), "{}", e.message);
+
+        let text = "[binds]\n\"Mod+Q\" = \"close\"\n\"Mod+W\" = \"frobnicate\"\n";
+        let e = Config::parse(text).unwrap_err();
+        assert_eq!(e.location.map(|l| l.0), Some(3));
+        assert!(e.message.contains("frobnicate"), "{}", e.message);
+
+        let text = "[layout]\nmaster_ratio = 1.5\n";
+        let e = Config::parse(text).unwrap_err();
+        assert_eq!(e.location.map(|l| l.0), Some(2));
+        assert!(e.message.contains("between"), "{}", e.message);
+
+        let text = "[decoration.border]\nactive = \"red\"\n";
+        assert!(Config::parse(text).is_err());
+    }
+
+    #[test]
+    fn rules_resolve_in_order() {
+        let c = Config::parse(
+            r#"
+            [[rule]]
+            match = { app_id = "^firefox$" }
+            floating = false
+            workspace = 2
+
+            [[rule]]
+            match = { app_id = "^firefox$", title = "^Picture-in-Picture$" }
+            floating = true
+            size = [480, 270]
+            "#,
+        )
+        .unwrap();
+        let pip = c.rules_for(Some("firefox"), Some("Picture-in-Picture"));
+        assert_eq!(pip.floating, Some(true));
+        assert_eq!(pip.workspace, Some(2));
+        assert_eq!(pip.size, Some([480, 270]));
+
+        let main = c.rules_for(Some("firefox"), Some("Mozilla Firefox"));
+        assert_eq!(main.floating, Some(false));
+
+        assert_eq!(c.rules_for(Some("kitty"), None), ResolvedRules::default());
+        assert!(Config::parse("[[rule]]\nmatch = { app_id = \"(\" }\n").is_err());
+    }
+}

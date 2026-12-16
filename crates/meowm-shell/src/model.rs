@@ -39,6 +39,7 @@ pub enum SettingsPage {
     Network,
     Bluetooth,
     Wallpaper,
+    Apps,
     Input,
     Workspaces,
 }
@@ -52,6 +53,8 @@ pub enum Msg {
     WallpaperFolder(usize),
     /// Writes a value into meowm.toml (by its path of keys).
     SetConfig(&'static [&'static str], crate::config_edit::Setting),
+    /// Makes an app (by desktop file ID) open a kind of file or link.
+    SetDefaultApp(crate::default_apps::Kind, String),
     Workspace {
         output: String,
         id: u8,
@@ -210,6 +213,8 @@ pub struct Model {
     /// The settings window's page.
     pub settings_page: SettingsPage,
     pub wallpapers: crate::wallpapers::Picker,
+    /// What opens links and files, read when its page is shown.
+    pub default_apps: crate::default_apps::Defaults,
     pub workspaces: Vec<WorkspaceInfo>,
     pub windows: Vec<WindowInfo>,
     pub outputs: Vec<OutputInfo>,

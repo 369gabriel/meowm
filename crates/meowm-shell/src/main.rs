@@ -10,6 +10,7 @@ mod access;
 mod bar;
 mod clock;
 mod config_edit;
+mod default_apps;
 mod ipc;
 mod model;
 mod overlay;
@@ -755,11 +756,15 @@ impl App {
                     "power" => P::Power,
                     "network" => P::Network,
                     "wallpaper" => P::Wallpaper,
+                    "apps" => P::Apps,
                     "bluetooth" => P::Bluetooth,
                     "input" => P::Input,
                     "workspaces" => P::Workspaces,
                     _ => P::Sound,
                 };
+                if self.model.settings_page == P::Apps {
+                    self.model.default_apps = default_apps::read();
+                }
                 self.open_settings();
             }
             return;
@@ -1798,6 +1803,11 @@ impl App {
                 if page == model::SettingsPage::Wallpaper {
                     self.find_wallpapers();
                 }
+                if page == model::SettingsPage::Apps {
+                    self.model.default_apps = default_apps::read();
+                    // Apps installed since the launcher last looked.
+                    self.services.send(Command::Apps(AppsRequest::Scan));
+                }
                 if let Some(s) = &mut self.settings {
                     s.reset_scroll();
                 }
@@ -1812,6 +1822,11 @@ impl App {
             }
             Msg::SetConfig(keys, setting) => {
                 self.set_config(keys, &setting);
+                return;
+            }
+            Msg::SetDefaultApp(kind, id) => {
+                self.model.default_apps = default_apps::set(kind, &id);
+                self.mark_dirty();
                 return;
             }
             Msg::BtMenu(path) => {

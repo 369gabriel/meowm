@@ -61,6 +61,8 @@ pub enum Icon {
     Grid,
     /// A picture: hills and a sun in a frame.
     Picture,
+    /// Default apps: a window with a title bar, and an arrow opening it.
+    AppWindow,
 }
 
 impl Icon {
@@ -99,6 +101,7 @@ impl Icon {
             Self::Keyboard => "Keyboard",
             Self::Grid => "Workspaces",
             Self::Picture => "Picture",
+            Self::AppWindow => "Default apps",
         }
     }
 }
@@ -506,6 +509,17 @@ pub fn draw(pixmap: &mut Pixmap, icon: Icon, rect: Rect, color: Color) {
             b.line_to(20.5, 18.0);
             arc(b, 15.5, 9.0, 1.6, 0.0, std::f32::consts::TAU);
         }),
+        Icon::AppWindow => p.stroke(1.8, |b| {
+            rounded(b, 3.0, 4.0, 18.0, 16.0, 2.5);
+            b.move_to(3.5, 8.5);
+            b.line_to(20.5, 8.5);
+            // An arrow, up and to the right.
+            b.move_to(9.0, 16.5);
+            b.line_to(15.0, 11.5);
+            b.move_to(11.0, 11.5);
+            b.line_to(15.0, 11.5);
+            b.line_to(15.0, 15.5);
+        }),
     }
 }
 
@@ -563,6 +577,7 @@ mod tests {
             Icon::Keyboard,
             Icon::Grid,
             Icon::Picture,
+            Icon::AppWindow,
         ];
         for icon in all {
             let mut pix = Pixmap::new(24, 24).unwrap();

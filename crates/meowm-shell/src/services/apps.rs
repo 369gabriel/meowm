@@ -35,6 +35,10 @@ pub struct DesktopApp {
     /// Working folder.
     pub path: Option<String>,
     pub icon: Option<Image>,
+    /// The file types it opens (`MimeType`), for default apps.
+    pub mime_types: Vec<String>,
+    /// Its `Categories`: `TerminalEmulator`...
+    pub categories: Vec<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -137,6 +141,8 @@ fn scan_apps(loader: &mut IconLoader) -> Vec<DesktopApp> {
                 terminal: entry.terminal,
                 path: Some(entry.path).filter(|p| !p.is_empty()),
                 icon,
+                mime_types: entry.mime_types,
+                categories: entry.categories,
             });
         }
     }
@@ -198,6 +204,8 @@ struct Entry {
     hidden: bool,
     only_show_in: Vec<String>,
     not_show_in: Vec<String>,
+    mime_types: Vec<String>,
+    categories: Vec<String>,
 }
 
 impl Entry {
@@ -287,6 +295,8 @@ fn parse_entry(text: &str, locale: &[String]) -> Option<Entry> {
             "Hidden" => entry.hidden = truthy,
             "OnlyShowIn" => entry.only_show_in = list(&v),
             "NotShowIn" => entry.not_show_in = list(&v),
+            "MimeType" => entry.mime_types = list(&v),
+            "Categories" => entry.categories = list(&v),
             _ => {}
         }
     }
@@ -649,6 +659,8 @@ Exec=firefox --new-window %U
             terminal: false,
             path: None,
             icon: None,
+            mime_types: Vec::new(),
+            categories: Vec::new(),
         }
     }
 

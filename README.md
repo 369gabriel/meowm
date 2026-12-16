@@ -222,6 +222,9 @@ monitor scale. It is configured in `[shell]` of the same file.
   - network and Bluetooth
   - wallpaper: thumbnails of the pictures in your wallpaper folders, and how
     the picture fits the screen
+  - default apps: the terminal, and what opens links, email, folders, text,
+    pictures, videos, music and PDFs (in `~/.config/mimeapps.list`, which
+    xdg-open and most apps follow)
   - keyboard, touchpad and mouse: repeat delay and rate, tap to click,
     natural scrolling, speeds
   - workspaces and windows: dynamic workspaces, direction, layout, gaps,

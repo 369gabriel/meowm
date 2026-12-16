@@ -109,6 +109,8 @@ mod tests {
             terminal: false,
             path: None,
             icon: None,
+            mime_types: Vec::new(),
+            categories: Vec::new(),
         };
         let config = Config::default();
         let look = Look::new(&config);

@@ -14,7 +14,9 @@ use super::{
 };
 use crate::{
     config_edit::Setting,
+    default_apps::{self as defaults, Kind},
     model::{Model, Msg, SettingsPage},
+    services::apps::DesktopApp,
     services::audio::AudioCommand,
     wallpapers::{expand, tilde},
 };
@@ -24,12 +26,13 @@ const PAD: f32 = 24.0;
 const SIDEBAR_KEYS: u64 = 1 << 40;
 
 impl SettingsPage {
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 8] = [
         Self::Sound,
         Self::Power,
         Self::Network,
         Self::Bluetooth,
         Self::Wallpaper,
+        Self::Apps,
         Self::Input,
         Self::Workspaces,
     ];
@@ -41,6 +44,7 @@ impl SettingsPage {
             Self::Network => "Network",
             Self::Bluetooth => "Bluetooth",
             Self::Wallpaper => "Wallpaper",
+            Self::Apps => "Default apps",
             Self::Input => "Keyboard, touchpad & mouse",
             Self::Workspaces => "Workspaces & windows",
         }
@@ -65,6 +69,7 @@ impl SettingsPage {
             Self::Network => Icon::Wifi { bars: 4 },
             Self::Bluetooth => Icon::Bluetooth,
             Self::Wallpaper => Icon::Picture,
+            Self::Apps => Icon::AppWindow,
             Self::Input => Icon::Keyboard,
             Self::Workspaces => Icon::Grid,
         }
@@ -114,6 +119,7 @@ pub fn settings_page(model: &Model, config: &Config, look: &Look, width: f32) ->
         SettingsPage::Network => rows.push(network_panel(model, config, look)),
         SettingsPage::Bluetooth => rows.push(bluetooth_panel(model, config, look)),
         SettingsPage::Wallpaper => wallpaper(model, config, look, width, &mut rows),
+        SettingsPage::Apps => default_apps(model, config, look, &mut rows),
         SettingsPage::Input => input(config, look, &mut rows),
         SettingsPage::Workspaces => workspaces(config, look, &mut rows),
     }
@@ -381,6 +387,117 @@ fn idle(config: &Config, look: &Look, rows: &mut Vec<Node<Msg>>) {
             Setting::Bool(!config.idle.lock_before_sleep),
         ),
     ));
+}
+
+/// The terminal, then what opens each kind of link and file.
+fn default_apps(model: &Model, config: &Config, look: &Look, rows: &mut Vec<Node<Msg>>) {
+    rows.push(note(
+        look,
+        "What Mod+Return starts, and what opens links, folders and files",
+    ));
+    if let Some(err) = &model.default_apps.error {
+        rows.push(Node::shrinking(
+            err.clone(),
+            look.sized(0.9, look.warning, false),
+        ));
+    }
+
+    section(look, rows, "Terminal");
+    let current = defaults::program(&config.general.terminal);
+    let terminals: Vec<&DesktopApp> = model
+        .apps
+        .iter()
+        .filter(|a| defaults::is_terminal(a))
+        .collect();
+    let listed = app_list(look, 20_000, &terminals, rows, |a| {
+        let command = defaults::terminal_command(a);
+        let chosen = current.is_some() && defaults::program(&command) == current;
+        (chosen, set(&["general", "terminal"], Setting::Str(command)))
+    });
+    if !listed {
+        rows.push(note(look, &format!("Now: {}", config.general.terminal)));
+    }
+
+    for (n, kind) in Kind::ALL.into_iter().enumerate() {
+        section(look, rows, kind.title());
+        let chosen = model.default_apps.chosen(kind);
+        let apps: Vec<&DesktopApp> = model
+            .apps
+            .iter()
+            .filter(|a| kind.offered_by(&a.mime_types))
+            .collect();
+        if apps.is_empty() {
+            rows.push(note(look, "No installed app opens these"));
+            continue;
+        }
+        let listed = app_list(look, 21_000 + n as u64 * 1000, &apps, rows, |a| {
+            (
+                chosen == Some(a.id.as_str()),
+                Msg::SetDefaultApp(kind, a.id.clone()),
+            )
+        });
+        if !listed {
+            // By name when it's an app the launcher knows.
+            let name = |id: &str| {
+                model
+                    .apps
+                    .iter()
+                    .find(|a| a.id == id)
+                    .map_or_else(|| id.to_owned(), |a| a.name.clone())
+            };
+            let text = match (chosen, model.default_apps.fallback(kind)) {
+                (Some(id), _) => format!("Now: {}", name(id)),
+                (None, Some(id)) => format!("None chosen: {} opens these for now", name(id)),
+                (None, None) => "None chosen yet".to_owned(),
+            };
+            rows.push(note(look, &text));
+        }
+    }
+}
+
+/// Apps to pick one of, the chosen one checked; `pick` says whether an app
+/// is chosen and what clicking it does. True if the chosen one is listed.
+fn app_list(
+    look: &Look,
+    key: u64,
+    apps: &[&DesktopApp],
+    rows: &mut Vec<Node<Msg>>,
+    pick: impl Fn(&DesktopApp) -> (bool, Msg),
+) -> bool {
+    const ICON: f32 = 20.0;
+    let mut listed = false;
+    for (i, app) in apps.iter().enumerate() {
+        let (chosen, msg) = pick(app);
+        listed |= chosen;
+        let mark = if chosen {
+            Node::icon(Icon::Check, 16.0, look.accent)
+        } else {
+            Node::Space(16.0, 16.0)
+        };
+        let icon = match &app.icon {
+            Some(image) => Node::image(image.clone(), ICON),
+            None => Node::Space(ICON, ICON),
+        };
+        let color = if chosen { look.fg } else { look.dim };
+        let mut b = Button::new(
+            Node::row(
+                vec![
+                    mark,
+                    icon,
+                    Node::shrinking(app.name.clone(), look.style(color, chosen)),
+                ],
+                10.0,
+            ),
+            key + i as u64,
+        );
+        b.on_click = (!chosen).then_some(msg);
+        b.padding = (8.0, 5.0);
+        b.hover = (!chosen).then_some(look.hover);
+        b.radius = look.radius;
+        b.align = Align::Start;
+        rows.push(Node::button(b));
+    }
+    listed
 }
 
 fn input(config: &Config, look: &Look, rows: &mut Vec<Node<Msg>>) {

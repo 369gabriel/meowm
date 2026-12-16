@@ -17,6 +17,7 @@ mod panel;
 mod services;
 mod settings;
 mod views;
+mod wallpapers;
 
 use std::{
     path::PathBuf,
@@ -374,6 +375,9 @@ impl App {
             Update::Battery(b) => self.model.battery = b,
             Update::Profiles(p) => self.model.profiles = p,
             Update::ProfileNote(n) => self.model.profile_note = n,
+            Update::Thumbnail(path, image) => {
+                self.model.wallpapers.thumbs.insert(path, image);
+            }
             Update::ChargeLimit(c) => self.model.charge_limit = c,
             Update::Power(c) => self.model.power = c,
             Update::Audio(a) => self.model.audio = a,
@@ -461,7 +465,7 @@ impl App {
             let look = Look::new(config);
             let theme = &config.shell.theme;
             let sidebar = settings_sidebar(model, &look);
-            let page = settings_page(model, config, &look);
+            let page = settings_page(model, config, &look, s.page_width());
             let side = Color {
                 a: 0xff,
                 ..theme.background
@@ -733,6 +737,11 @@ impl App {
         if self.debug_panel_done {
             return;
         }
+        // The bar settles first (modules appear as services answer).
+        static FIRST: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+        if FIRST.get_or_init(Instant::now).elapsed() < Duration::from_secs(2) {
+            return;
+        }
         let Some(name) = std::env::var("MEOWM_SHELL_DEBUG_PANEL").ok() else {
             self.debug_panel_done = true;
             return;
@@ -745,6 +754,7 @@ impl App {
                 self.model.settings_page = match page {
                     "power" => P::Power,
                     "network" => P::Network,
+                    "wallpaper" => P::Wallpaper,
                     "bluetooth" => P::Bluetooth,
                     "input" => P::Input,
                     "workspaces" => P::Workspaces,
@@ -904,9 +914,48 @@ impl App {
     }
 
     /// Opens the settings window (if it isn't open already).
+    /// The wallpaper picker's folders, starting at the current wallpaper's.
+    fn find_wallpapers(&mut self) {
+        let folders = wallpapers::folders(&self.config);
+        let picker = &mut self.model.wallpapers;
+        let shown = picker.folders.get(picker.folder).cloned();
+        picker.folder = shown
+            .and_then(|f| folders.iter().position(|g| *g == f))
+            .unwrap_or(0);
+        picker.folders = folders;
+        self.scan_wallpapers();
+    }
+
+    /// Lists the chosen folder's pictures and asks for the thumbnails not
+    /// made yet (the current wallpaper's first).
+    fn scan_wallpapers(&mut self) {
+        let picker = &mut self.model.wallpapers;
+        picker.files = picker
+            .folders
+            .get(picker.folder)
+            .map(|f| wallpapers::scan(f))
+            .unwrap_or_default();
+        let current = self
+            .config
+            .wallpaper
+            .path
+            .as_deref()
+            .map(wallpapers::expand);
+        let wanted = current
+            .into_iter()
+            .chain(picker.files.iter().cloned())
+            .filter(|p| !picker.thumbs.contains_key(p))
+            .collect();
+        self.services.thumbnails.request(wanted);
+        self.mark_dirty();
+    }
+
     fn open_settings(&mut self) {
         if self.settings.is_some() {
             return;
+        }
+        if self.model.settings_page == model::SettingsPage::Wallpaper {
+            self.find_wallpapers();
         }
         let scale = self.focused_output().map_or(1, |(_, s, _)| s);
         self.settings = SettingsWindow::new(
@@ -1739,8 +1788,16 @@ impl App {
             Msg::BtDisconnect(p) => {
                 return self.services.send(Command::Bt(BtCommand::Disconnect(p)));
             }
+            Msg::WallpaperFolder(i) => {
+                self.model.wallpapers.folder = i;
+                self.scan_wallpapers();
+                return;
+            }
             Msg::SettingsPage(page) => {
                 self.model.settings_page = page;
+                if page == model::SettingsPage::Wallpaper {
+                    self.find_wallpapers();
+                }
                 if let Some(s) = &mut self.settings {
                     s.reset_scroll();
                 }

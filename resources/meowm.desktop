@@ -4,3 +4,4 @@ Comment=A fast, minimal, dynamic-tiling Wayland compositor
 Exec=meowm --session
 Type=Application
 DesktopNames=meowm
+Icon=meowm

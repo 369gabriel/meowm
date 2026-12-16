@@ -33,6 +33,14 @@ pub enum Node<M> {
         image: Image,
         size: f32,
     },
+    /// A picture filling `w`×`h` (cropped to keep its shape), its corners
+    /// rounded by `radius` (logical pixels).
+    Picture {
+        image: Image,
+        w: f32,
+        h: f32,
+        radius: f32,
+    },
     Row(Stack<M>),
     Column(Stack<M>),
     Button(Box<Button<M>>),
@@ -238,6 +246,15 @@ impl<M> Node<M> {
         Self::Image { image, size }
     }
 
+    pub fn picture(image: Image, w: f32, h: f32, radius: f32) -> Self {
+        Self::Picture {
+            image,
+            w,
+            h,
+            radius,
+        }
+    }
+
     pub fn row(children: Vec<Node<M>>, spacing: f32) -> Self {
         Self::Row(Stack::new(children, spacing))
     }
@@ -339,6 +356,11 @@ pub enum Op {
     Image {
         rect: Rect,
         image: Image,
+    },
+    Picture {
+        rect: Rect,
+        image: Image,
+        radius: f32,
     },
     /// A line `width` wide just inside `rect`'s edge.
     Border {
@@ -484,6 +506,7 @@ impl<M> Scene<M> {
                 Op::Fill { rect, .. }
                 | Op::Icon { rect, .. }
                 | Op::Image { rect, .. }
+                | Op::Picture { rect, .. }
                 | Op::Border { rect, .. } => shift(rect),
                 Op::Text {
                     x, y, clip_right, ..
@@ -566,6 +589,11 @@ impl<F: Fonts> Ctx<'_, F> {
                     shrink: if l.shrink { w } else { 0.0 },
                 }
             }
+            Node::Picture { w, h, .. } => Size {
+                w: self.s(*w).round(),
+                h: self.s(*h).round(),
+                shrink: 0.0,
+            },
             Node::Icon { size, .. } | Node::Image { size, .. } => {
                 let v = self.s(*size).round();
                 Size {
@@ -700,6 +728,24 @@ impl<F: Fonts> Ctx<'_, F> {
                     },
                     icon: *icon,
                     color: *color,
+                });
+            }
+            Node::Picture {
+                image,
+                w,
+                h,
+                radius,
+            } => {
+                let (w, h) = (self.s(*w).round(), self.s(*h).round());
+                scene.ops.push(Op::Picture {
+                    rect: Rect {
+                        x: (rect.x + (rect.w - w) / 2.0).round(),
+                        y: (rect.y + (rect.h - h) / 2.0).round(),
+                        w,
+                        h,
+                    },
+                    image: image.clone(),
+                    radius: self.s(*radius),
                 });
             }
             Node::Image { image, size } => {
@@ -1414,6 +1460,15 @@ pub fn paint<M>(
             ),
             Op::Icon { rect, icon, color } => icons::draw(pixmap, *icon, *rect, *color),
             Op::Image { rect, image } => image.draw(pixmap, *rect),
+            Op::Picture {
+                rect,
+                image,
+                radius,
+            } => {
+                if let Some(path) = rounded(*rect, radius.min(rect.w / 2.0).min(rect.h / 2.0)) {
+                    image.draw_cover(pixmap, *rect, &path);
+                }
+            }
             Op::Border {
                 rect,
                 color,

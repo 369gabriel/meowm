@@ -1,0 +1,56 @@
+# meowm rice: Komona: Pepper&Carrot's floating city at sunset, Gruvbox
+# Copy what you like into ~/.config/meowm/meowm.toml (meowm reloads it on
+# save). The wallpaper: see docs/rices/README.md. Terminal colors to match:
+# docs/rices/foot/komona.ini.
+
+[wallpaper]
+path = "~/Pictures/Wallpapers/komona-sunset.jpg"
+mode = "fill"
+
+[layout]
+default = "grid"
+
+[layout.gaps]
+inner = 12
+outer = 16
+
+[decoration]
+background = "#282828"
+corner_radius = 10
+
+[decoration.border]
+width = 2
+active = "#fe8019"
+inactive = "#504945"
+
+[decoration.shadow]
+enable = true
+softness = 16
+spread = 6
+offset = [0, 8]
+color = "#1d2021aa"
+
+[decoration.blur]
+enable = true
+radius = 24
+
+[shell]
+font = "Fira Sans"
+font_size = 13.0
+
+[shell.theme]
+background = "#282828d9"
+foreground = "#ebdbb2"
+dim = "#928374"
+accent = "#fe8019"
+hover = "#ebdbb21a"
+radius = 6.0
+panel = "#282828f5"
+panel_radius = 12.0
+surface = "#ebdbb214"
+warning = "#fabd2f"
+danger = "#fb4934"
+
+[shell.bar]
+position = "top"
+height = 30

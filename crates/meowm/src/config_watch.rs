@@ -128,6 +128,9 @@ impl State {
         let old = std::mem::replace(&mut self.meow.config, config);
         self.meow.config_generation += 1;
         let new = self.meow.config.clone();
+        if new.cursor.hide_after != old.cursor.hide_after {
+            self.cursor_woke();
+        }
 
         let keyboard = self.meow.seat.get_keyboard().expect("seat has a keyboard");
         let (kb_old, kb) = (&old.input.keyboard, &new.input.keyboard);

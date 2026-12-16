@@ -1,0 +1,56 @@
+# meowm rice: Kanagawa: Hokusai's Great Wave, in woodblock blues
+# Copy what you like into ~/.config/meowm/meowm.toml (meowm reloads it on
+# save). The wallpaper: see docs/rices/README.md. Terminal colors to match:
+# docs/rices/foot/kanagawa.ini.
+
+[wallpaper]
+path = "~/Pictures/Wallpapers/great-wave.jpg"
+mode = "fill"
+
+[layout]
+default = "centered-master"
+
+[layout.gaps]
+inner = 14
+outer = 28
+
+[decoration]
+background = "#1f1f28"
+corner_radius = 0
+
+[decoration.border]
+width = 2
+active = "#7e9cd8"
+inactive = "#2a2a37"
+
+[decoration.shadow]
+enable = true
+softness = 16
+spread = 6
+offset = [0, 8]
+color = "#00000066"
+
+[decoration.blur]
+enable = true
+radius = 24
+
+[shell]
+font = "Fira Sans"
+font_size = 13.0
+
+[shell.theme]
+background = "#1f1f28ee"
+foreground = "#dcd7ba"
+dim = "#727169"
+accent = "#7e9cd8"
+hover = "#ffffff14"
+radius = 2.0
+panel = "#1f1f28f8"
+panel_radius = 4.0
+surface = "#ffffff10"
+warning = "#e6c384"
+danger = "#e46876"
+
+[shell.bar]
+position = "bottom"
+height = 30

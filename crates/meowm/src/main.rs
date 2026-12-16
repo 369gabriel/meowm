@@ -335,6 +335,7 @@ fn run(config_path: Option<PathBuf>, kind: BackendKind, session: bool) -> anyhow
         );
     }
     state.apply_idle_config();
+    state.cursor_woke();
     state.apply_shell_config();
     for cmd in state.meow.config.general.autostart.clone() {
         spawn::spawn(vec!["sh".into(), "-c".into(), cmd], &state.meow);

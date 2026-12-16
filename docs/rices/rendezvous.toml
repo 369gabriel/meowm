@@ -1,0 +1,60 @@
+# meowm rice: Rendezvous: Pepper and Carrot under the autumn tree, Rosé Pine Dawn
+# Copy what you like into ~/.config/meowm/meowm.toml (meowm reloads it on
+# save). The wallpaper: see docs/rices/README.md. Terminal colors to match:
+# docs/rices/foot/rendezvous.ini.
+
+[wallpaper]
+path = "~/Pictures/Wallpapers/rendezvous.jpg"
+mode = "fill"
+
+[layout]
+default = "scrolling"
+
+[layout.scrolling]
+column_width = 0.42
+center_focused = true
+
+[layout.gaps]
+inner = 12
+outer = 16
+
+[decoration]
+background = "#faf4ed"
+corner_radius = 14
+
+[decoration.border]
+width = 2
+active = "#d7827e"
+inactive = "#dfdad9"
+
+[decoration.shadow]
+enable = true
+softness = 16
+spread = 6
+offset = [0, 8]
+color = "#57527940"
+
+[decoration.blur]
+enable = true
+radius = 24
+
+[shell]
+font = "Fira Sans"
+font_size = 13.0
+
+[shell.theme]
+background = "#faf4edd9"
+foreground = "#575279"
+dim = "#9893a5"
+accent = "#d7827e"
+hover = "#5752790f"
+radius = 8.0
+panel = "#fffaf3f5"
+panel_radius = 14.0
+surface = "#57527912"
+warning = "#ea9d34"
+danger = "#b4637a"
+
+[shell.bar]
+position = "top"
+height = 32

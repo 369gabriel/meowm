@@ -38,6 +38,7 @@ pub enum SettingsPage {
     Power,
     Network,
     Bluetooth,
+    Wallpaper,
     Input,
     Workspaces,
 }
@@ -47,6 +48,8 @@ pub enum SettingsPage {
 pub enum Msg {
     /// Shows a page of the settings window.
     SettingsPage(SettingsPage),
+    /// The wallpaper picker shows this folder (of `Picker::folders`).
+    WallpaperFolder(usize),
     /// Writes a value into meowm.toml (by its path of keys).
     SetConfig(&'static [&'static str], crate::config_edit::Setting),
     Workspace {
@@ -206,6 +209,7 @@ pub struct TrayMenuState {
 pub struct Model {
     /// The settings window's page.
     pub settings_page: SettingsPage,
+    pub wallpapers: crate::wallpapers::Picker,
     pub workspaces: Vec<WorkspaceInfo>,
     pub windows: Vec<WindowInfo>,
     pub outputs: Vec<OutputInfo>,

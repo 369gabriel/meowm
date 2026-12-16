@@ -1,0 +1,56 @@
+# meowm rice: Cosmic: Catppuccin Mocha over Webb's Cosmic Cliffs
+# Copy what you like into ~/.config/meowm/meowm.toml (meowm reloads it on
+# save). The wallpaper: see docs/rices/README.md. Terminal colors to match:
+# docs/rices/foot/cosmic.ini.
+
+[wallpaper]
+path = "~/Pictures/Wallpapers/cosmic-cliffs.jpg"
+mode = "fill"
+
+[layout]
+default = "master-stack"
+
+[layout.gaps]
+inner = 10
+outer = 14
+
+[decoration]
+background = "#1e1e2e"
+corner_radius = 12
+
+[decoration.border]
+width = 2
+active = "#cba6f7"
+inactive = "#45475a"
+
+[decoration.shadow]
+enable = true
+softness = 16
+spread = 6
+offset = [0, 8]
+color = "#00000088"
+
+[decoration.blur]
+enable = true
+radius = 24
+
+[shell]
+font = "Fira Sans"
+font_size = 13.0
+
+[shell.theme]
+background = "#1e1e2ecc"
+foreground = "#cdd6f4"
+dim = "#7f849c"
+accent = "#cba6f7"
+hover = "#ffffff1a"
+radius = 8.0
+panel = "#1e1e2ef2"
+panel_radius = 14.0
+surface = "#ffffff12"
+warning = "#f9e2af"
+danger = "#f38ba8"
+
+[shell.bar]
+position = "top"
+height = 32

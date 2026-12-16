@@ -1,0 +1,56 @@
+# meowm rice: Healer: Pepper&Carrot's mountain school at dusk, Nord
+# Copy what you like into ~/.config/meowm/meowm.toml (meowm reloads it on
+# save). The wallpaper: see docs/rices/README.md. Terminal colors to match:
+# docs/rices/foot/healer.ini.
+
+[wallpaper]
+path = "~/Pictures/Wallpapers/healer.jpg"
+mode = "fill"
+
+[layout]
+default = "master-stack"
+
+[layout.gaps]
+inner = 10
+outer = 12
+
+[decoration]
+background = "#2e3440"
+corner_radius = 10
+
+[decoration.border]
+width = 2
+active = "#88c0d0"
+inactive = "#3b4252"
+
+[decoration.shadow]
+enable = true
+softness = 16
+spread = 6
+offset = [0, 8]
+color = "#00000077"
+
+[decoration.blur]
+enable = true
+radius = 24
+
+[shell]
+font = "Fira Sans"
+font_size = 13.0
+
+[shell.theme]
+background = "#2e3440d9"
+foreground = "#eceff4"
+dim = "#7b88a1"
+accent = "#88c0d0"
+hover = "#eceff41a"
+radius = 6.0
+panel = "#2e3440f5"
+panel_radius = 12.0
+surface = "#eceff412"
+warning = "#ebcb8b"
+danger = "#bf616a"
+
+[shell.bar]
+position = "top"
+height = 30

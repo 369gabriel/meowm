@@ -99,6 +99,7 @@ numlock = false          # turn Num Lock on at startup
 [cursor]
 # theme = "Adwaita"      # unset: $XCURSOR_THEME, then "default"
 # size = 24              # unset: $XCURSOR_SIZE, then 24
+# hide_after = "3s"      # hide it after this long without moving; unset = never
 
 [layout]
 # Layout for new workspaces: "master-stack", "monocle", "grid",

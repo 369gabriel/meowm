@@ -59,6 +59,8 @@ pub enum Icon {
     Keyboard,
     /// Workspaces, windows in a grid.
     Grid,
+    /// A picture: hills and a sun in a frame.
+    Picture,
 }
 
 impl Icon {
@@ -96,6 +98,7 @@ impl Icon {
             Self::Search => "Search",
             Self::Keyboard => "Keyboard",
             Self::Grid => "Workspaces",
+            Self::Picture => "Picture",
         }
     }
 }
@@ -494,6 +497,15 @@ pub fn draw(pixmap: &mut Pixmap, icon: Icon, rect: Rect, color: Color) {
             rounded(b, 3.5, 13.5, 7.0, 7.0, 1.5);
             rounded(b, 13.5, 13.5, 7.0, 7.0, 1.5);
         }),
+        Icon::Picture => p.stroke(1.8, |b| {
+            rounded(b, 3.0, 4.5, 18.0, 15.0, 2.5);
+            b.move_to(3.5, 17.0);
+            b.line_to(9.0, 11.5);
+            b.line_to(13.0, 15.5);
+            b.line_to(15.5, 13.0);
+            b.line_to(20.5, 18.0);
+            arc(b, 15.5, 9.0, 1.6, 0.0, std::f32::consts::TAU);
+        }),
     }
 }
 
@@ -550,6 +562,7 @@ mod tests {
             Icon::Search,
             Icon::Keyboard,
             Icon::Grid,
+            Icon::Picture,
         ];
         for icon in all {
             let mut pix = Pixmap::new(24, 24).unwrap();

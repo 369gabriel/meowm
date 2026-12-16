@@ -155,6 +155,10 @@ pub struct Meow {
     /// Text for the compositor's own labels, loaded when first needed.
     pub text: Option<meowm_ui::Text>,
     pub screenshot_saver: crate::screenshot::Saver,
+    /// When the pointer last moved (`[cursor] hide_after`), and the timer
+    /// that hides it.
+    pub cursor_moved: std::time::Instant,
+    pub cursor_timer: Option<calloop::RegistrationToken>,
     pub idle: crate::idle::Idle,
     pub services: crate::services::Services,
     pub osd: Option<crate::osd::Osd>,
@@ -346,6 +350,8 @@ impl Meow {
             share_picker: None,
             text: None,
             screenshot_saver: crate::screenshot::Saver::new(&loop_handle),
+            cursor_moved: std::time::Instant::now(),
+            cursor_timer: None,
             idle: crate::idle::Idle::new(),
             services: crate::services::Services::new(&loop_handle),
             osd: None,

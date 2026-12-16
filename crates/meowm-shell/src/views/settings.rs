@@ -3,7 +3,7 @@
 
 use std::{rc::Rc, time::Duration};
 
-use meowm_config::{AccelProfile, Config, SwipeAxis};
+use meowm_config::{AccelProfile, Config, SwipeAxis, WallpaperMode};
 use meowm_ipc::LayoutKind;
 use meowm_ui::{Align, Button, Icon, Node, Stack, Toggle};
 
@@ -16,6 +16,7 @@ use crate::{
     config_edit::Setting,
     model::{Model, Msg, SettingsPage},
     services::audio::AudioCommand,
+    wallpapers::{expand, tilde},
 };
 
 const PAD: f32 = 24.0;
@@ -23,11 +24,12 @@ const PAD: f32 = 24.0;
 const SIDEBAR_KEYS: u64 = 1 << 40;
 
 impl SettingsPage {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::Sound,
         Self::Power,
         Self::Network,
         Self::Bluetooth,
+        Self::Wallpaper,
         Self::Input,
         Self::Workspaces,
     ];
@@ -38,6 +40,7 @@ impl SettingsPage {
             Self::Power => "Power",
             Self::Network => "Network",
             Self::Bluetooth => "Bluetooth",
+            Self::Wallpaper => "Wallpaper",
             Self::Input => "Keyboard, touchpad & mouse",
             Self::Workspaces => "Workspaces & windows",
         }
@@ -61,6 +64,7 @@ impl SettingsPage {
             Self::Power => Icon::Bolt,
             Self::Network => Icon::Wifi { bars: 4 },
             Self::Bluetooth => Icon::Bluetooth,
+            Self::Wallpaper => Icon::Picture,
             Self::Input => Icon::Keyboard,
             Self::Workspaces => Icon::Grid,
         }
@@ -97,8 +101,8 @@ pub fn settings_sidebar(model: &Model, look: &Look) -> Node<Msg> {
     Node::Column(Stack::new(rows, 4.0).padding(14.0).align(Align::Start))
 }
 
-/// The chosen page.
-pub fn settings_page(model: &Model, config: &Config, look: &Look) -> Node<Msg> {
+/// The chosen page, `width` logical pixels wide.
+pub fn settings_page(model: &Model, config: &Config, look: &Look, width: f32) -> Node<Msg> {
     let page = model.settings_page;
     let mut rows = vec![Node::label(page.title(), look.sized(1.5, look.fg, true))];
     match page {
@@ -109,6 +113,7 @@ pub fn settings_page(model: &Model, config: &Config, look: &Look) -> Node<Msg> {
         }
         SettingsPage::Network => rows.push(network_panel(model, config, look)),
         SettingsPage::Bluetooth => rows.push(bluetooth_panel(model, config, look)),
+        SettingsPage::Wallpaper => wallpaper(model, config, look, width, &mut rows),
         SettingsPage::Input => input(config, look, &mut rows),
         SettingsPage::Workspaces => workspaces(config, look, &mut rows),
     }
@@ -547,6 +552,176 @@ fn speed(
         (tenths > -10).then(|| set(keys, Setting::Float((tenths - 1) as f64 / 10.0))),
         (tenths < 10).then(|| set(keys, Setting::Float((tenths + 1) as f64 / 10.0))),
     ));
+}
+
+const WALLPAPER_MODES: [(WallpaperMode, &str, &str); 5] = [
+    (WallpaperMode::Fill, "fill", "Fill"),
+    (WallpaperMode::Fit, "fit", "Fit"),
+    (WallpaperMode::Stretch, "stretch", "Stretch"),
+    (WallpaperMode::Center, "center", "Center"),
+    (WallpaperMode::Tile, "tile", "Tile"),
+];
+
+/// A picture's place, while its thumbnail is being made (or `pic`).
+fn thumb_or_blank(look: &Look, pic: Option<&meowm_ui::Image>, w: f32, h: f32) -> Node<Msg> {
+    match pic {
+        Some(image) => Node::picture(image.clone(), w, h, look.radius),
+        None => {
+            let mut b = Button::new(Node::Space(w, h), 0);
+            b.background = Some(look.surface);
+            b.radius = look.radius;
+            b.padding = (0.0, 0.0);
+            Node::button(b)
+        }
+    }
+}
+
+fn wallpaper(model: &Model, config: &Config, look: &Look, width: f32, rows: &mut Vec<Node<Msg>>) {
+    let picker = &model.wallpapers;
+    let current = config.wallpaper.path.as_deref().map(expand);
+    let thumb = |p: &std::path::Path| picker.thumbs.get(p).cloned().flatten();
+
+    // What's set now.
+    let (name, place) = match &current {
+        Some(p) => (
+            p.file_name()
+                .map_or_else(|| tilde(p), |n| n.to_string_lossy().into_owned()),
+            p.parent().map(tilde).unwrap_or_default(),
+        ),
+        None => ("None".into(), "Just the background color".into()),
+    };
+    let preview = match &current {
+        Some(p) => thumb_or_blank(look, thumb(p).as_ref(), 224.0, 140.0),
+        None => {
+            let mut b = Button::new(Node::Space(224.0, 140.0), 0);
+            b.background = Some(super::alpha(look.fg, 0x10));
+            b.radius = look.radius;
+            b.padding = (0.0, 0.0);
+            Node::button(b)
+        }
+    };
+    let mut info = vec![
+        Node::shrinking(name, look.sized(1.1, look.fg, true)),
+        note(look, &place),
+        Node::Space(0.0, 8.0),
+        Node::label("Fit to the screen", look.sized(0.9, look.dim, false)),
+        choices(
+            look,
+            200,
+            WALLPAPER_MODES
+                .iter()
+                .map(|&(mode, value, label)| {
+                    (
+                        label.into(),
+                        config.wallpaper.mode == mode,
+                        set(&["wallpaper", "mode"], Setting::Str(value.into())),
+                    )
+                })
+                .collect(),
+        ),
+    ];
+    if current.is_some() {
+        info.push(Node::Space(0.0, 4.0));
+        // In a row: a column would stretch it across.
+        info.push(Node::row(
+            vec![small(
+                look,
+                "Remove",
+                210,
+                Some(set(&["wallpaper", "path"], Setting::Unset)),
+                false,
+            )],
+            0.0,
+        ));
+    }
+    rows.push(Node::row(
+        vec![
+            preview,
+            Node::Column(Stack::new(info, 4.0).align(Align::Start)),
+        ],
+        18.0,
+    ));
+    let own: Vec<&str> = config
+        .output
+        .iter()
+        .filter(|o| o.wallpaper.is_some())
+        .map(|o| o.name.as_str())
+        .collect();
+    if !own.is_empty() {
+        rows.push(note(
+            look,
+            &format!(
+                "Monitors with their own ([[output]] wallpaper) keep it: {}",
+                own.join(", ")
+            ),
+        ));
+    }
+
+    // Pictures to choose from.
+    section(look, rows, "Pictures");
+    if picker.folders.is_empty() {
+        rows.push(note(
+            look,
+            "No picture folders: put some in ~/Pictures/Wallpapers",
+        ));
+        return;
+    }
+    rows.push(choices(
+        look,
+        300,
+        picker
+            .folders
+            .iter()
+            .enumerate()
+            .map(|(i, f)| {
+                (
+                    f.file_name()
+                        .map_or_else(|| tilde(f), |n| n.to_string_lossy().into_owned()),
+                    i == picker.folder,
+                    Msg::WallpaperFolder(i),
+                )
+            })
+            .collect(),
+    ));
+    if let Some(f) = picker.folders.get(picker.folder) {
+        rows.push(note(look, &tilde(f)));
+    }
+    let files: Vec<_> = picker
+        .files
+        .iter()
+        .filter(|p| !matches!(picker.thumbs.get(*p), Some(None)))
+        .collect();
+    if files.is_empty() {
+        rows.push(note(look, "No pictures here (PNG, JPEG or WebP)"));
+        return;
+    }
+    let inner = width - 2.0 * PAD;
+    let gap = 12.0;
+    // Each about 170 wide, as many as fit.
+    let cols = ((inner + gap) / (170.0 + gap)).floor().clamp(2.0, 6.0);
+    // A ring 3 pixels wide around each, lit on the chosen one.
+    let w = ((inner - gap * (cols - 1.0)) / cols - 6.0).floor();
+    let h = (w * 10.0 / 16.0).round();
+    for (r, chunk) in files.chunks(cols as usize).enumerate() {
+        let cells = chunk
+            .iter()
+            .enumerate()
+            .map(|(i, p)| {
+                let chosen = current.as_ref() == Some(*p);
+                let mut b = Button::new(
+                    thumb_or_blank(look, thumb(p).as_ref(), w, h),
+                    1000 + (r * cols as usize + i) as u64,
+                );
+                b.padding = (3.0, 3.0);
+                b.radius = look.radius + 3.0;
+                b.background = chosen.then_some(look.accent);
+                b.hover = (!chosen).then_some(look.hover);
+                b.on_click = (!chosen).then(|| set(&["wallpaper", "path"], Setting::Str(tilde(p))));
+                Node::button(b)
+            })
+            .collect();
+        rows.push(Node::row(cells, gap));
+    }
 }
 
 fn workspaces(config: &Config, look: &Look, rows: &mut Vec<Node<Msg>>) {

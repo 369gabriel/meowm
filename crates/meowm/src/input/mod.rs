@@ -453,7 +453,39 @@ impl State {
             .unwrap_or(pos)
     }
 
+    /// The pointer moved: shown again, and hidden `[cursor] hide_after`
+    /// from now.
+    pub fn cursor_woke(&mut self) {
+        self.meow.cursor_moved = std::time::Instant::now();
+        let Some(after) = self.meow.config.cursor.hide_after else {
+            return;
+        };
+        if self.meow.cursor_timer.is_some() {
+            return;
+        }
+        use smithay::reexports::calloop::timer::{TimeoutAction, Timer};
+        self.meow.cursor_timer = self
+            .meow
+            .loop_handle
+            .insert_source(Timer::from_duration(after), |_, _, state| {
+                let Some(after) = state.meow.config.cursor.hide_after else {
+                    state.meow.cursor_timer = None;
+                    return TimeoutAction::Drop;
+                };
+                let still = state.meow.cursor_moved.elapsed();
+                if still >= after {
+                    state.meow.cursor_timer = None;
+                    state.queue_redraw_all();
+                    TimeoutAction::Drop
+                } else {
+                    TimeoutAction::ToDuration(after - still)
+                }
+            })
+            .ok();
+    }
+
     pub fn pointer_moved(&mut self, pos: Point<f64, Logical>, time: u32) {
+        self.cursor_woke();
         let pointer = self.meow.seat.get_pointer().expect("seat has a pointer");
         let under = if self.meow.region_picker.is_some() {
             self.region_picker_motion(pos);

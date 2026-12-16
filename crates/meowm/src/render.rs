@@ -887,6 +887,15 @@ impl Meow {
         let Some(pointer) = self.seat.get_pointer() else {
             return;
         };
+        if !pointer.is_grabbed()
+            && self
+                .config
+                .cursor
+                .hide_after
+                .is_some_and(|d| self.cursor_moved.elapsed() >= d)
+        {
+            return;
+        }
         let pos = pointer.current_location();
         if self.layout.monitor_at(pos).map(|m| &m.name) != Some(&output.name()) {
             return;

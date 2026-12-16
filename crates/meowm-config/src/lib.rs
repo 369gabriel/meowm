@@ -236,6 +236,10 @@ pub struct Cursor {
     pub theme: Option<String>,
     /// Cursor size in logical pixels. Unset: `$XCURSOR_SIZE`, then 24.
     pub size: Option<u32>,
+    /// Hide it after this long without moving it (e.g. "3s"); it comes
+    /// back when it moves. Unset: always shown.
+    #[serde(deserialize_with = "crate::idle::duration")]
+    pub hide_after: Option<std::time::Duration>,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]

@@ -31,6 +31,6 @@ futures-lite = "2"
 serde.workspace = true
 # Tray icons: SVG and PNG files from icon themes.
 resvg = { version = "0.45", default-features = false }
-image = { version = "0.25", default-features = false, features = ["png"] }
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
 # The launcher's fuzzy search.
 nucleo-matcher = "0.3"

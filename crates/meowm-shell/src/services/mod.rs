@@ -11,6 +11,7 @@ pub mod icons;
 pub mod network;
 pub mod notifications;
 pub mod power;
+pub mod thumbnails;
 pub mod tray;
 
 use std::{sync::Arc, thread};
@@ -30,6 +31,8 @@ pub enum Update {
     Battery(Option<power::Battery>),
     /// `None`: no power-profiles daemon.
     Profiles(Option<power::Profiles>),
+    /// A picture's thumbnail; `None`: it isn't one after all.
+    Thumbnail(std::path::PathBuf, Option<meowm_ui::Image>),
     /// Why switching profiles didn't work, until it does.
     ProfileNote(Option<String>),
     /// `None`: the battery's charge can't be limited.
@@ -86,6 +89,7 @@ impl Updates {
 }
 
 pub struct Services {
+    pub thumbnails: thumbnails::Thumbnails,
     commands: async_channel::Sender<Command>,
     audio: Option<audio::AudioHandle>,
     apps: Option<apps::AppsHandle>,
@@ -107,6 +111,7 @@ impl Services {
         let updates = Updates(updates);
         let audio = audio::start(updates.clone());
         let apps = apps::start(updates.clone());
+        let thumbnails = thumbnails::Thumbnails::start(updates.clone());
         let spawned = thread::Builder::new()
             .name("dbus".into())
             .spawn(move || run(updates, rx, agents));
@@ -114,6 +119,7 @@ impl Services {
             warn!("cannot start the D-Bus thread: {err}");
         }
         Self {
+            thumbnails,
             commands,
             audio,
             apps,

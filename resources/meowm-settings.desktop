@@ -2,9 +2,9 @@
 Type=Application
 Name=Settings
 GenericName=meowm Settings
-Comment=Sound, power, network, Bluetooth, input and workspaces
+Comment=Sound, power, network, Bluetooth, wallpaper, input and workspaces
 Exec=meowm-settings
 Icon=preferences-system
 Categories=Settings;
-Keywords=sound;audio;power;battery;wifi;network;bluetooth;keyboard;touchpad;mouse;workspaces;
+Keywords=sound;audio;power;battery;wifi;network;bluetooth;wallpaper;background;keyboard;touchpad;mouse;workspaces;
 OnlyShowIn=meowm;

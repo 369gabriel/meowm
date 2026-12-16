@@ -131,6 +131,11 @@ impl SettingsWindow {
     }
 
     /// Scrolls the page by `dy` logical pixels (down is positive).
+    /// How wide the page beside the list is, in logical pixels.
+    pub fn page_width(&self) -> f32 {
+        (self.size.0 as f32 - SIDEBAR).clamp(0.0, MAX_PAGE)
+    }
+
     pub fn scroll_by(&mut self, dy: f32) {
         let max = (self.page_height - self.size.1 as f32).max(0.0);
         let to = (self.scroll + dy).clamp(0.0, max);

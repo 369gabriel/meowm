@@ -79,6 +79,42 @@ impl Image {
     }
 }
 
+impl Image {
+    /// Draws it covering `rect` (cropped, keeping its shape, centered),
+    /// only inside `shape`.
+    pub fn draw_cover(&self, pixmap: &mut Pixmap, rect: Rect, shape: &tiny_skia::Path) {
+        let (w, h) = (self.width() as f32, self.height() as f32);
+        let cover = (rect.w / w).max(rect.h / h);
+        let (dw, dh) = (w * cover, h * cover);
+        let level = self
+            .levels
+            .iter()
+            .rev()
+            .find(|l| l.width() as f32 >= dw - 0.5)
+            .unwrap_or(&self.levels[0]);
+        let (sx, sy) = (dw / level.width() as f32, dh / level.height() as f32);
+        let (x, y) = (rect.x + (rect.w - dw) / 2.0, rect.y + (rect.h - dh) / 2.0);
+        let paint = tiny_skia::Paint {
+            shader: tiny_skia::Pattern::new(
+                level.as_ref(),
+                tiny_skia::SpreadMode::Pad,
+                FilterQuality::Bicubic,
+                1.0,
+                Transform::from_row(sx, 0.0, 0.0, sy, x, y),
+            ),
+            anti_alias: true,
+            ..tiny_skia::Paint::default()
+        };
+        pixmap.fill_path(
+            shape,
+            &paint,
+            tiny_skia::FillRule::Winding,
+            Transform::identity(),
+            None,
+        );
+    }
+}
+
 /// Half the size, each pixel the average of four.
 fn halve(p: &Pixmap) -> Option<Pixmap> {
     let (w, h) = (p.width() / 2, p.height() / 2);

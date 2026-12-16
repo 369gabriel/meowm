@@ -1,0 +1,6 @@
+[Desktop Entry]
+Name=meowm
+Comment=A fast, minimal, dynamic-tiling Wayland compositor
+Exec=meowm --session
+Type=Application
+DesktopNames=meowm

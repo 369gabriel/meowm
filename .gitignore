@@ -1,3 +1,44 @@
+# Build output and Nix results
 /target
 /result
+/result-*
 .direnv/
+
+# Local notes and agent state
+/description.md
+/docs/plan.md
+/.claude/
+
+# Releases and packages
+/releases/
+/dist/
+/build/
+*.tar
+*.tar.gz
+*.tar.xz
+*.tar.zst
+*.zip
+*.AppImage
+*.deb
+*.rpm
+*.exe
+*.msi
+
+# Compiled artifacts and libraries
+*.o
+*.a
+*.so
+*.so.*
+*.dylib
+*.dll
+*.rlib
+*.rmeta
+*.bin
+
+# Logs and temporary files
+*.log
+*.tmp
+*.swp
+*.swo
+*~
+.DS_Store

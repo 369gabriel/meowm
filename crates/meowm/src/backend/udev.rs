@@ -1577,7 +1577,7 @@ fn render(state: &mut State, output: &Output) {
                     surface.stats.empty += 1;
                 }
                 surface.stats.report(output);
-                surface.failures = 0;
+                // `failures` goes back to 0 once the frame is shown too.
                 (states, !is_empty, mirror)
             }
             Err(err) => {
@@ -1622,6 +1622,7 @@ fn render(state: &mut State, output: &Output) {
         };
         match surface.drm_output.queue_frame(feedback) {
             Ok(()) => {
+                surface.failures = 0;
                 surface.stats.queued_at = Some(Instant::now());
                 surface.redraw = RedrawState::WaitingForVBlank {
                     redraw_needed: false,
@@ -1629,10 +1630,34 @@ fn render(state: &mut State, output: &Output) {
             }
             Err(err) => {
                 warn!("{}: cannot show the frame: {err:?}", output.name());
-                surface.redraw = RedrawState::Idle;
+                surface.failures = surface.failures.saturating_add(1);
+                // Back from another VT, the monitors may still be set up the
+                // way that VT left them, and every commit fails its test.
+                // Start from a clean slate, as when drawing fails.
+                let retry = matches!(err, FrameError::DrmError(DrmError::TestFailed(_)))
+                    && surface.failures < 3;
+                surface.redraw = if retry {
+                    RedrawState::Queued
+                } else {
+                    RedrawState::Idle
+                };
+                if retry {
+                    if let Some(dev) = udev(state).and_then(|b| b.devices.get_mut(&id.node))
+                        && let Err(err) = dev.drm.device_mut().reset_state()
+                    {
+                        warn!("{}: cannot reset the display state: {err}", output.name());
+                    }
+                    state.meow.loop_handle.insert_idle(|_| {});
+                }
+                // No new frame for animations below: retrying a failing
+                // commit on every frame floods the log.
+                return;
             }
         }
     } else {
+        if let Some(surface) = udev(state).and_then(|b| b.surface_mut(output)) {
+            surface.failures = 0;
+        }
         wait_for_estimated_vblank(state, output);
     }
 

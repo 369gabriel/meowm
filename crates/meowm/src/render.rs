@@ -298,6 +298,35 @@ impl Meow {
                 })
                 .collect(),
         };
+        // Windows of other monitors that are being dragged, or are sliding
+        // (dropped, moved to another monitor): the part of them over this
+        // one, above its own windows, so they cross over instead of
+        // jumping from one monitor to the next.
+        if cards.is_none() {
+            let here = mon.geometry.to_f64();
+            let dragged = self.drag.as_ref().map(|d| &d.window);
+            for other in self.layout.monitors().iter().filter(|m| m.name != mon.name) {
+                for tile in other.active_workspace().visible() {
+                    let geo = self.animated_geometry(tile, now);
+                    let moving = dragged == Some(&tile.window) || geo != tile.geometry.to_f64();
+                    if moving && geo.overlaps(here) {
+                        self.tile_elements(
+                            renderer,
+                            tile,
+                            origin,
+                            View {
+                                offset: Point::default(),
+                                zoom: 1.0,
+                            },
+                            scale,
+                            now,
+                            None,
+                            &mut elements,
+                        );
+                    }
+                }
+            }
+        }
         let focused = self.layout.focused();
         for (ws, view) in shown {
             let offset = view.offset;

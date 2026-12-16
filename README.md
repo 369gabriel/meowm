@@ -144,8 +144,9 @@ The shell (`meowm-shell`, configured in `[shell]` of the same file):
   `~/.local/state/meowm/meowm-shell.log`
 - panels, opened from their bar icons (click outside or Escape closes
   them):
-  - battery: level, time left, the power profile when
-    power-profiles-daemon runs, and a conservation mode switch on laptops
+  - battery: level, time left, the power mode (power-profiles-daemon's
+    profiles, or auto-cpufreq's: see [Power modes](#power-modes)), and a
+    conservation mode switch on laptops
     whose battery can stop charging early (through UPower 1.90 or later)
     (`[shell.battery]`)
   - power: lock, log out, suspend, hibernate, reboot, power off, asking
@@ -234,6 +235,33 @@ accepts and their modes. It only reads, so it's safe to run anywhere.
 off while testing next to another desktop, or that desktop's services
 would follow meowm instead. With it, meowm also restarts
 xdg-desktop-portal if it was already running, so it serves meowm.
+
+### Power modes
+
+The battery panel and the settings' Power page switch power modes through
+power-profiles-daemon (Power saver, Balanced, Performance) when it runs.
+Without it, if auto-cpufreq is installed, they offer its modes instead:
+Power saver, Automatic and Performance, which run
+`pkexec auto-cpufreq --force=powersave|reset|performance`.
+
+meowm has no password dialog for pkexec, so allow that one command without
+one. On NixOS:
+
+```nix
+security.polkit.extraConfig = ''
+  polkit.addRule(function (action, subject) {
+    if (action.id == "org.freedesktop.policykit.exec"
+        && action.lookup("program") == "/run/current-system/sw/bin/auto-cpufreq"
+        && subject.isInGroup("wheel")) {
+      return polkit.Result.YES;
+    }
+  });
+'';
+```
+
+(The program is the path `which auto-cpufreq` prints.) Until then, choosing a
+mode shows a note in the panel. `services.power-profiles-daemon.enable` is
+the other way, but it can't run alongside auto-cpufreq.
 
 ### Screen sharing
 

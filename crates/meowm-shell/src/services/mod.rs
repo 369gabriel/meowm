@@ -30,6 +30,8 @@ pub enum Update {
     Battery(Option<power::Battery>),
     /// `None`: no power-profiles daemon.
     Profiles(Option<power::Profiles>),
+    /// Why switching profiles didn't work, until it does.
+    ProfileNote(Option<String>),
     /// `None`: the battery's charge can't be limited.
     ChargeLimit(Option<power::ChargeLimit>),
     Power(power::Capabilities),
@@ -199,7 +201,7 @@ fn run(updates: Updates, commands: async_channel::Receiver<Command>, agents: Age
                     | (Command::Audio(_) | Command::Apps(_), _, _) => Ok(()),
                     (_, None, _) => Ok(()),
                     (Command::SetProfile(p), Some(system), _) => {
-                        power::set_profile(system, &p).await
+                        power::set_profile(system, &p, &updates).await
                     }
                     (Command::ChargeLimit(on), Some(system), _) => {
                         power::set_charge_limit(system, on).await

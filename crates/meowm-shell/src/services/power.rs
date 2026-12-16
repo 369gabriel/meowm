@@ -1,7 +1,8 @@
 //! Power: the battery (UPower's display device), its charge limit
 //! (conservation mode, through UPower), power profiles
-//! (power-profiles-daemon, under either of its bus names) and logind's
-//! suspend/hibernate/reboot/power off.
+//! (power-profiles-daemon, under either of its bus names, or else
+//! auto-cpufreq's forced modes) and logind's suspend/hibernate/reboot/
+//! power off.
 
 use futures_lite::StreamExt;
 use tracing::{debug, info};
@@ -355,11 +356,56 @@ async fn read_profiles(p: &PowerProfilesProxy<'_>) -> Option<Profiles> {
     Some(Profiles { active, available })
 }
 
+/// auto-cpufreq's mode, when forced (it's automatic otherwise).
+const AUTO_CPUFREQ_OVERRIDE: &str = "/run/override.pickle";
+/// The profile name for auto-cpufreq choosing by itself.
+pub const AUTO: &str = "auto";
+
+/// auto-cpufreq's program, as found on PATH (not resolved: polkit rules
+/// name it by this path).
+fn auto_cpufreq() -> Option<std::path::PathBuf> {
+    let path = std::env::var_os("PATH")?;
+    std::env::split_paths(&path)
+        .map(|dir| dir.join("auto-cpufreq"))
+        .find(|p| p.is_file())
+}
+
+/// auto-cpufreq's modes as profiles: power saver, automatic, performance.
+fn auto_cpufreq_profiles() -> Profiles {
+    let forced = std::fs::read(AUTO_CPUFREQ_OVERRIDE).unwrap_or_default();
+    let has = |word: &[u8]| forced.windows(word.len()).any(|w| w == word);
+    let active = if has(b"performance") {
+        "performance"
+    } else if has(b"powersave") {
+        "power-saver"
+    } else {
+        AUTO
+    };
+    Profiles {
+        active: active.into(),
+        available: vec!["power-saver".into(), AUTO.into(), "performance".into()],
+    }
+}
+
 pub async fn watch_profiles(conn: Connection, updates: Updates) {
     let Some(proxy) = profiles_proxy(&conn).await else {
-        debug!("no power-profiles daemon");
-        updates.send(Update::Profiles(None));
-        return;
+        if auto_cpufreq().is_none() {
+            debug!("no power-profiles daemon, nor auto-cpufreq");
+            updates.send(Update::Profiles(None));
+            return;
+        }
+        debug!("no power-profiles daemon: auto-cpufreq's modes instead");
+        // Nothing to watch: look now and then (it can be forced from a
+        // terminal too).
+        let mut last = None;
+        loop {
+            let now = auto_cpufreq_profiles();
+            if last.as_ref() != Some(&now) {
+                updates.send(Update::Profiles(Some(now.clone())));
+                last = Some(now);
+            }
+            async_io::Timer::after(std::time::Duration::from_secs(3)).await;
+        }
     };
     let service = proxy.inner().destination().to_string();
     let path = proxy.inner().path().to_string();
@@ -372,14 +418,56 @@ pub async fn watch_profiles(conn: Connection, updates: Updates) {
     }
 }
 
-pub async fn set_profile(conn: &Connection, profile: &str) -> Result<(), String> {
-    let proxy = profiles_proxy(conn)
-        .await
-        .ok_or("no power-profiles daemon")?;
+pub async fn set_profile(
+    conn: &Connection,
+    profile: &str,
+    updates: &Updates,
+) -> Result<(), String> {
+    let Some(proxy) = profiles_proxy(conn).await else {
+        let result = force_auto_cpufreq(profile).await;
+        updates.send(Update::ProfileNote(result.as_ref().err().map(|_| {
+            "Switching needs permission: see “Power modes” in meowm's README".to_owned()
+        })));
+        updates.send(Update::Profiles(Some(auto_cpufreq_profiles())));
+        return result;
+    };
     proxy
         .set_active_profile(profile)
         .await
         .map_err(|e| format!("cannot switch to the {profile} profile: {e}"))
+}
+
+/// Forces auto-cpufreq into a mode (or back to automatic), as root through
+/// pkexec.
+async fn force_auto_cpufreq(profile: &str) -> Result<(), String> {
+    let program = auto_cpufreq().ok_or("neither power-profiles-daemon nor auto-cpufreq")?;
+    let mode = match profile {
+        "performance" => "performance",
+        "power-saver" => "powersave",
+        _ => "reset",
+    };
+    let (send, receive) = async_channel::bounded(1);
+    // pkexec may wait for a password: not on the executor.
+    std::thread::spawn(move || {
+        let out = std::process::Command::new("pkexec")
+            .arg(&program)
+            .arg(format!("--force={mode}"))
+            .stdin(std::process::Stdio::null())
+            .output();
+        let _ = send.send_blocking(out);
+    });
+    match receive.recv().await {
+        Ok(Ok(out)) if out.status.success() => {
+            info!("auto-cpufreq forced to {mode}");
+            Ok(())
+        }
+        Ok(Ok(out)) => Err(format!(
+            "auto-cpufreq --force={mode} failed: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        )),
+        Ok(Err(err)) => Err(format!("cannot run pkexec: {err}")),
+        Err(_) => Err("pkexec went away".into()),
+    }
 }
 
 pub async fn capabilities(conn: Connection, updates: Updates) {

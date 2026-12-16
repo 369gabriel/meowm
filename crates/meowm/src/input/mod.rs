@@ -497,6 +497,35 @@ impl State {
         self.queue_redraw_all();
     }
 
+    /// A press anywhere but on the program that owns a panel's or bar's
+    /// popups (meowm-shell's applets, a bar's menus) closes them, as
+    /// clicking off a menu does. Popups that grabbed the pointer get this
+    /// from their grab too; this also covers ones opened by a key, which
+    /// have none.
+    fn close_layer_popups_elsewhere(&mut self, pos: Point<f64, Logical>) {
+        use smithay::{desktop::PopupManager, reexports::wayland_server::Resource};
+        let client = |s: &smithay::reexports::wayland_server::protocol::wl_surface::WlSurface| {
+            s.client().map(|c| c.id())
+        };
+        let under = self.meow.surface_under(pos).and_then(|(s, _)| client(&s));
+        let mut open = Vec::new();
+        for output in &self.meow.outputs {
+            let map = smithay::desktop::layer_map_for_output(output);
+            for layer in map.layers() {
+                let surface = layer.wl_surface();
+                if under.is_some() && client(surface) == under {
+                    continue;
+                }
+                for (popup, _) in PopupManager::popups_for_surface(surface) {
+                    open.push((surface.clone(), popup));
+                }
+            }
+        }
+        for (surface, popup) in open {
+            let _ = PopupManager::dismiss_popup(&surface, &popup);
+        }
+    }
+
     fn on_pointer_button<I: InputBackend>(&mut self, event: I::PointerButtonEvent) {
         let pointer = self.meow.seat.get_pointer().expect("seat has a pointer");
         let keyboard = self.meow.seat.get_keyboard().expect("seat has a keyboard");
@@ -535,6 +564,9 @@ impl State {
             }
         }
 
+        if state == ButtonState::Pressed {
+            self.close_layer_popups_elsewhere(pointer.current_location());
+        }
         if state == ButtonState::Pressed && !pointer.is_grabbed() && !self.meow.is_locked() {
             let pos = pointer.current_location();
             let upper = self

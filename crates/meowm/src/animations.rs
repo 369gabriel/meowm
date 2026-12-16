@@ -343,6 +343,25 @@ impl Meow {
         let Some(mon) = self.layout.monitor(&name) else {
             return false;
         };
+        // Another monitor's window sliding over this one (see render):
+        // drawn here too until it has left.
+        let here = mon.geometry.to_f64();
+        let crossing = self
+            .layout
+            .monitors()
+            .iter()
+            .filter(|m| m.name != name)
+            .flat_map(|m| m.active_workspace().visible())
+            .any(|t| {
+                slot(&t.window)
+                    .borrow()
+                    .as_ref()
+                    .is_some_and(|a| a.is_animating(now))
+                    && self.animated_geometry(t, now).overlaps(here)
+            });
+        if crossing {
+            return true;
+        }
         self.shown_workspaces(&name, now).into_iter().any(|(i, _)| {
             mon.workspaces[i].visible().into_iter().any(|t| {
                 slot(&t.window)

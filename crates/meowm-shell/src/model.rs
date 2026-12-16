@@ -215,6 +215,7 @@ pub struct Model {
 
     pub battery: Option<Battery>,
     pub profiles: Option<Profiles>,
+    pub profile_note: Option<String>,
     /// `None`: the battery can't limit its charge.
     pub charge_limit: Option<ChargeLimit>,
     pub power: Capabilities,

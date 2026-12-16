@@ -75,6 +75,7 @@ fn profile_look(name: &str) -> (Icon, String) {
     match name {
         "power-saver" => (Icon::Leaf, "Power saver".into()),
         "balanced" => (Icon::Balance, "Balanced".into()),
+        crate::services::power::AUTO => (Icon::Balance, "Automatic".into()),
         "performance" => (Icon::Bolt, "Performance".into()),
         other => (Icon::Balance, other.into()),
     }
@@ -150,6 +151,12 @@ pub fn battery_panel(model: &Model, config: &Config, look: &Look) -> Node<Msg> {
             })
             .collect();
         rows.push(Node::row(buttons, gap));
+        if let Some(note) = &model.profile_note {
+            rows.push(Node::shrinking(
+                note.clone(),
+                look.sized(0.88, look.warning, false),
+            ));
+        }
     }
     if let Some(c) = model.charge_limit {
         rows.push(Node::Separator(look.surface));

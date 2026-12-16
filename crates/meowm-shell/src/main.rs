@@ -373,6 +373,7 @@ impl App {
         match update {
             Update::Battery(b) => self.model.battery = b,
             Update::Profiles(p) => self.model.profiles = p,
+            Update::ProfileNote(n) => self.model.profile_note = n,
             Update::ChargeLimit(c) => self.model.charge_limit = c,
             Update::Power(c) => self.model.power = c,
             Update::Audio(a) => self.model.audio = a,
@@ -2124,7 +2125,22 @@ impl PointerHandler for App {
             {
                 d.set_shape(serial, Shape::Default);
             }
-            if self.is_panel(&event.surface) {
+            let on_panel = self.is_panel(&event.surface);
+            // A click on another of the shell's surfaces (the settings
+            // window, notifications) closes the open panel, as a click on
+            // another program does (the compositor sees to that). Bars
+            // decide for themselves: their buttons toggle panels.
+            if !on_panel
+                && matches!(event.kind, PointerEventKind::Press { .. })
+                && self.panel.is_some()
+                && !self
+                    .bars
+                    .iter()
+                    .any(|b| b.layer.wl_surface() == &event.surface)
+            {
+                self.close_panel();
+            }
+            if on_panel {
                 self.panel_pointer(event);
             } else if self
                 .settings

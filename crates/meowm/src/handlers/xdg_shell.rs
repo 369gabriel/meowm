@@ -108,8 +108,12 @@ impl XdgShellHandler for State {
         }) else {
             return;
         };
-        let Ok(mut grab) = self.meow.popups.grab_popup(root, kind, &seat, serial) else {
-            return;
+        let mut grab = match self.meow.popups.grab_popup(root, kind, &seat, serial) {
+            Ok(grab) => grab,
+            Err(err) => {
+                tracing::debug!("popup grab refused: {err:?}");
+                return;
+            }
         };
 
         if let Some(keyboard) = seat.get_keyboard() {

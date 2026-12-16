@@ -948,7 +948,7 @@ impl<F: Fonts> Ctx<'_, F> {
                         w: d,
                         h: d,
                     },
-                    color: t.knob,
+                    color: knob_color(t),
                     radius: d / 2.0,
                 });
                 scene.access.push(Access {
@@ -1479,9 +1479,45 @@ pub fn paint<M>(
     }
 }
 
+/// The toggle's knob: its own color, but dark on a light track (a white
+/// accent with light text would hide it).
+fn knob_color<M>(t: &Toggle<M>) -> Color {
+    let light = |c: Color| {
+        0.2126 * f32::from(c.r) + 0.7152 * f32::from(c.g) + 0.0722 * f32::from(c.b) > 160.0
+    };
+    if t.on && light(t.accent) && light(t.knob) {
+        Color::rgba(0x00, 0x00, 0x00, 0xd0)
+    } else {
+        t.knob
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn knob_stays_visible_on_a_light_track() {
+        let toggle = |on, accent| Toggle {
+            on,
+            key: 0,
+            on_click: (),
+            accent,
+            off: Color::rgba(0xff, 0xff, 0xff, 0x12),
+            knob: Color::rgb(0xee, 0xee, 0xee),
+        };
+        let white = Color::rgb(0xff, 0xff, 0xff);
+        let lavender = Color::rgb(0x6d, 0x4a, 0xa8);
+        assert_eq!(knob_color(&toggle(true, white)).r, 0);
+        assert_eq!(
+            knob_color(&toggle(false, white)),
+            Color::rgb(0xee, 0xee, 0xee)
+        );
+        assert_eq!(
+            knob_color(&toggle(true, lavender)),
+            Color::rgb(0xee, 0xee, 0xee)
+        );
+    }
 
     /// Every character is 10 pixels wide, lines 16 high.
     struct Mono;

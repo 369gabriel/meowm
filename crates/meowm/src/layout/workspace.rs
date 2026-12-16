@@ -1,7 +1,12 @@
 use meowm_ipc::LayoutKind;
 use smithay::utils::{Logical, Size};
 
-use super::{LayoutElement, Options, Rect, arrange::arrange};
+use meowm_ipc::Adjust;
+
+use super::{
+    LayoutElement, Options, Rect,
+    arrange::{arrange, column_px, scrolling},
+};
 
 /// One window's place in a workspace.
 #[derive(Debug, Clone)]
@@ -20,6 +25,9 @@ pub struct Tile<W> {
     /// The monitor and workspace this window came from before its monitor was
     /// unplugged; it goes back when that monitor returns.
     pub(super) home: Option<(String, u8)>,
+    /// Its column's share of the width in the scrolling layout, once
+    /// changed from the default.
+    pub(super) column_width: Option<f64>,
 }
 
 impl<W> Tile<W> {
@@ -32,6 +40,7 @@ impl<W> Tile<W> {
             floating: false,
             float_rect: None,
             home: None,
+            column_width: None,
         }
     }
 }
@@ -49,6 +58,10 @@ pub struct Workspace<W> {
     fullscreen: Option<W>,
     /// Most recently focused last; the last entry is the focused window.
     focus_history: Vec<W>,
+    /// Scrolling layout: how far into the strip the monitor looks.
+    view: i32,
+    /// Scrolling layout: the window to bring into view at the next arrange.
+    scroll_to: Option<W>,
 }
 
 impl<W: LayoutElement> Workspace<W> {
@@ -62,6 +75,8 @@ impl<W: LayoutElement> Workspace<W> {
             floating: Vec::new(),
             fullscreen: None,
             focus_history: Vec::new(),
+            view: 0,
+            scroll_to: None,
         }
     }
 
@@ -110,8 +125,11 @@ impl<W: LayoutElement> Workspace<W> {
         self.focus_history.retain(|x| x != w);
         self.focus_history.push(w.clone());
         if !raise {
+            // Focus following the mouse doesn't scroll: the window would
+            // slide away under the pointer.
             return;
         }
+        self.scroll_to = Some(w.clone());
         if let Some(i) = self.floating.iter().position(|t| t.window == *w) {
             let tile = self.floating.remove(i);
             self.floating.push(tile);
@@ -124,12 +142,20 @@ impl<W: LayoutElement> Workspace<W> {
         let w = tile.window.clone();
         if tile.floating {
             self.floating.push(tile);
+        } else if self.kind == LayoutKind::Scrolling {
+            // A new column opens next to the focused one.
+            let at = self
+                .focused()
+                .and_then(|f| self.tiled_index(f))
+                .map_or(self.tiled.len(), |i| i + 1);
+            self.tiled.insert(at, tile);
         } else if as_master {
             self.tiled.insert(0, tile);
         } else {
             self.tiled.push(tile);
         }
         if focus {
+            self.scroll_to = Some(w.clone());
             self.focus_history.push(w);
         } else {
             // Unfocused windows still need a place in the history, below the
@@ -142,6 +168,7 @@ impl<W: LayoutElement> Workspace<W> {
     pub(super) fn insert_tiled(&mut self, mut tile: Tile<W>, index: usize) {
         tile.floating = false;
         self.focus_history.push(tile.window.clone());
+        self.scroll_to = Some(tile.window.clone());
         self.tiled.insert(index.min(self.tiled.len()), tile);
     }
 
@@ -152,9 +179,13 @@ impl<W: LayoutElement> Workspace<W> {
             let i = self.floating.iter().position(|t| t.window == *w)?;
             self.floating.remove(i)
         };
+        let was_focused = self.focused() == Some(w);
         self.focus_history.retain(|x| x != w);
         if self.fullscreen.as_ref() == Some(w) {
             self.fullscreen = None;
+        }
+        if was_focused {
+            self.scroll_to = self.focused().cloned();
         }
         Some(tile)
     }
@@ -180,6 +211,7 @@ impl<W: LayoutElement> Workspace<W> {
                 let mut tile = self.floating.remove(i);
                 tile.floating = false;
                 self.tiled.push(tile);
+                self.scroll_to = Some(w.clone());
             }
             _ => {}
         }
@@ -192,6 +224,38 @@ impl<W: LayoutElement> Workspace<W> {
 
     pub(super) fn swap_tiled(&mut self, a: usize, b: usize) {
         self.tiled.swap(a, b);
+        self.scroll_to = self.focused().cloned();
+    }
+
+    /// Brings the focused window into view at the next arrange (scrolling
+    /// layout).
+    pub(super) fn scroll_to_focused(&mut self) {
+        self.scroll_to = self.focused().cloned();
+    }
+
+    /// `w`'s column's share of the width (scrolling layout).
+    pub(super) fn column_width(&self, w: &W, opts: &Options) -> Option<f64> {
+        let tile = self.tiled.iter().find(|t| t.window == *w)?;
+        Some(tile.column_width.unwrap_or(opts.column_width))
+    }
+
+    /// Sets `w`'s column's share of the width, and keeps it in view.
+    pub(super) fn set_column_width(&mut self, w: &W, share: f64) {
+        if let Some(tile) = self.tiled.iter_mut().find(|t| t.window == *w) {
+            tile.column_width = Some(share.clamp(0.1, 1.0));
+            self.scroll_to = Some(w.clone());
+        }
+    }
+
+    /// Changes the focused column's width.
+    pub(super) fn adjust_column_width(&mut self, adjust: Adjust<f64>, opts: &Options) {
+        if let Some(w) = self.focused().cloned()
+            && let Some(current) = self.column_width(&w, opts)
+        {
+            // Rounded, so steps land on round shares (0.5, not 0.49999).
+            let share = (adjust.apply(current) * 1000.0).round() / 1000.0;
+            self.set_column_width(&w, share);
+        }
     }
 
     /// The tiles drawn on screen, bottom to top.
@@ -256,6 +320,10 @@ impl<W: LayoutElement> Workspace<W> {
             self.master_count as usize,
             inner,
         );
+        if self.kind == LayoutKind::Scrolling {
+            let w = column_px(opts.column_width, area, inner);
+            return (Rect::new(area.loc, (w, area.size.h).into()), smart);
+        }
         let idx = if opts.new_is_master { 0 } else { n - 1 };
         (rects[idx], smart)
     }
@@ -264,14 +332,28 @@ impl<W: LayoutElement> Workspace<W> {
     pub(super) fn arrange(&mut self, monitor: Rect, working: Rect, opts: &Options) {
         let n = self.tiled.len();
         let (area, inner, smart) = self.tiling_area(n, working, opts);
-        let rects = arrange(
-            self.kind,
-            n,
-            area,
-            self.master_ratio,
-            self.master_count as usize,
-            inner,
-        );
+        let rects = if self.kind == LayoutKind::Scrolling {
+            let widths: Vec<f64> = self
+                .tiled
+                .iter()
+                .map(|t| t.column_width.unwrap_or(opts.column_width))
+                .collect();
+            let show = self.scroll_to.take().and_then(|w| self.tiled_index(&w));
+            let (rects, view) =
+                scrolling(&widths, show, opts.center_focused, self.view, area, inner);
+            self.view = view;
+            rects
+        } else {
+            self.scroll_to = None;
+            arrange(
+                self.kind,
+                n,
+                area,
+                self.master_ratio,
+                self.master_count as usize,
+                inner,
+            )
+        };
         for (tile, rect) in self.tiled.iter_mut().zip(rects) {
             tile.geometry = rect;
             tile.fullscreen = false;

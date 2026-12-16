@@ -252,6 +252,7 @@ pub struct Layout {
     /// New windows become the master instead of joining the stack.
     pub new_is_master: bool,
     pub gaps: Gaps,
+    pub scrolling: Scrolling,
     /// No gaps when a workspace shows a single window.
     pub smart_gaps: bool,
     /// Workspaces per monitor.
@@ -268,6 +269,7 @@ impl Default for Layout {
             master_count: 1,
             new_is_master: false,
             gaps: Gaps::default(),
+            scrolling: Scrolling::default(),
             smart_gaps: false,
             workspaces: 9,
         }
@@ -518,6 +520,30 @@ fn shadow_softness<'de, D: Deserializer<'de>>(d: D) -> Result<u16, D::Error> {
 
 fn shadow_spread<'de, D: Deserializer<'de>>(d: D) -> Result<i16, D::Error> {
     ranged(d, -128, 128, "spread")
+}
+
+/// The scrolling layout.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Scrolling {
+    /// A new column's share of the monitor's width (0.1–1.0).
+    #[serde(deserialize_with = "column_width")]
+    pub column_width: f64,
+    /// Keep the focused column in the middle of the monitor.
+    pub center_focused: bool,
+}
+
+impl Default for Scrolling {
+    fn default() -> Self {
+        Self {
+            column_width: 0.5,
+            center_focused: false,
+        }
+    }
+}
+
+fn column_width<'de, D: Deserializer<'de>>(d: D) -> Result<f64, D::Error> {
+    ranged(d, 0.1, 1.0, "column_width")
 }
 
 fn ratio<'de, D: Deserializer<'de>>(d: D) -> Result<f64, D::Error> {

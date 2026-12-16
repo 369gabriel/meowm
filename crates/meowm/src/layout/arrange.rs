@@ -23,7 +23,66 @@ pub fn arrange(
         LayoutKind::Monocle => vec![area; n],
         LayoutKind::Grid => grid(n, area, gap),
         LayoutKind::CenteredMaster => centered_master(n, area, master_ratio, master_count, gap),
+        // Workspaces keep the widths and the scroll; this is the strip
+        // with half-width columns, scrolled to the start.
+        LayoutKind::Scrolling => scrolling(&vec![0.5; n], None, false, 0, area, gap).0,
     }
+}
+
+/// A column's width in pixels: `share` of the area, as if the gap after
+/// it were part of it (two half columns fill the area exactly).
+pub fn column_px(share: f64, area: Rect, gap: i32) -> i32 {
+    ((share * f64::from(area.size.w + gap)).round() as i32 - gap).max(1)
+}
+
+/// The scrolling layout: columns of `widths` (shares of the area's width)
+/// side by side on a strip, seen through the area from `view` pixels in.
+/// `show`: the column to bring into view (or center). Returns the columns'
+/// rectangles and the new view, which never shows space past the ends; a
+/// strip narrower than the area sits in its middle.
+pub fn scrolling(
+    widths: &[f64],
+    show: Option<usize>,
+    center: bool,
+    view: i32,
+    area: Rect,
+    gap: i32,
+) -> (Vec<Rect>, i32) {
+    let px: Vec<i32> = widths.iter().map(|w| column_px(*w, area, gap)).collect();
+    let mut starts = Vec::with_capacity(px.len());
+    let mut x = 0;
+    for w in &px {
+        starts.push(x);
+        x += w + gap;
+    }
+    let total = (x - gap).max(0);
+    let mut view = view;
+    if let Some(i) = show.filter(|i| *i < px.len()) {
+        let (start, w) = (starts[i], px[i]);
+        if center {
+            view = start + w / 2 - area.size.w / 2;
+        } else if start < view || w >= area.size.w {
+            view = start;
+        } else if start + w > view + area.size.w {
+            view = start + w - area.size.w;
+        }
+    }
+    let view = if total <= area.size.w {
+        -(area.size.w - total) / 2
+    } else {
+        view.clamp(0, total - area.size.w)
+    };
+    let rects = starts
+        .iter()
+        .zip(&px)
+        .map(|(start, w)| {
+            Rect::new(
+                (area.loc.x + start - view, area.loc.y).into(),
+                (*w, area.size.h).into(),
+            )
+        })
+        .collect();
+    (rects, view)
 }
 
 /// Splits `total` into `parts` lengths separated by `gap`, distributing the
@@ -164,8 +223,46 @@ mod tests {
     }
 
     #[test]
+    fn scrolling_keeps_the_shown_column_in_view() {
+        let area = Rect::new((0, 0).into(), (1000, 500).into());
+        let widths = [0.5; 5];
+        // Two half columns fill the area exactly, gap included.
+        let (r, view) = scrolling(&widths, Some(0), false, 0, area, 10);
+        assert_eq!(view, 0);
+        assert_eq!(r[0], Rect::new((0, 0).into(), (495, 500).into()));
+        assert_eq!(r[1], Rect::new((505, 0).into(), (495, 500).into()));
+
+        // Showing the third scrolls just far enough: it ends at the edge.
+        let (r, view) = scrolling(&widths, Some(2), false, 0, area, 10);
+        assert_eq!(r[2].loc.x + r[2].size.w, 1000);
+        assert_eq!(view, 505);
+        // Going back left: the second starts at the edge.
+        let (r, _) = scrolling(&widths, Some(1), false, view, area, 10);
+        assert_eq!(r[1].loc.x, 0);
+
+        // Centered, except where that would show past the ends.
+        let (r, _) = scrolling(&widths, Some(2), true, 0, area, 10);
+        assert_eq!(r[2].loc.x + r[2].size.w / 2, 500);
+        let (r, view) = scrolling(&widths, Some(0), true, 900, area, 10);
+        assert_eq!((r[0].loc.x, view), (0, 0));
+        let (r, _) = scrolling(&widths, Some(4), true, 0, area, 10);
+        assert_eq!(r[4].loc.x + r[4].size.w, 1000);
+
+        // Nothing to show: the view stays, within bounds.
+        let (_, view) = scrolling(&widths, None, false, 99_999, area, 10);
+        assert_eq!(view, 1515);
+        // One column sits in the middle.
+        let (r, _) = scrolling(&[0.5], None, false, 300, area, 10);
+        assert!((r[0].loc.x + r[0].size.w / 2 - 500).abs() <= 1);
+    }
+
+    #[test]
     fn every_layout_fills_without_overlap() {
-        for kind in LayoutKind::ALL {
+        // Scrolling's strip is wider than the area on purpose.
+        for kind in LayoutKind::ALL
+            .into_iter()
+            .filter(|k| *k != LayoutKind::Scrolling)
+        {
             for gap in [0, 6] {
                 for masters in [0, 1, 2, 3] {
                     for n in 0..=20 {
@@ -180,7 +277,11 @@ mod tests {
 
     #[test]
     fn single_window_fills_the_area() {
-        for kind in LayoutKind::ALL {
+        // A scrolling column keeps its width.
+        for kind in LayoutKind::ALL
+            .into_iter()
+            .filter(|k| *k != LayoutKind::Scrolling)
+        {
             assert_eq!(arrange(kind, 1, area(), 0.55, 1, 6), vec![area()]);
         }
     }

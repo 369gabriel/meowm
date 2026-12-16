@@ -17,8 +17,13 @@ meowm uses can't flip pages without waiting for the vertical blank.
 
 Windows and layout:
 - xdg-shell windows, popups and dialogs, with server-side borders
-- layouts per workspace: master-stack, monocle, grid and centered-master;
-  or one for all workspaces on every monitor (`layout.global = true`)
+- layouts per workspace: master-stack, monocle, grid, centered-master and
+  scrolling; or one for all workspaces on every monitor
+  (`layout.global = true`)
+- scrolling: each window is a column on a strip that can be wider than the
+  monitor, and the view slides to show the focused one. New windows open
+  next to the focused column; `column-width` (or `master-ratio`, or a
+  Mod+right drag) sets a column's width (`[layout.scrolling]`)
 - floating toggle, plus Mod+drag: tiled windows trade places (left) or move
   the master split (right), floating ones move or resize; set
   `drag_tiled = "float"` to float tiles when dragged instead

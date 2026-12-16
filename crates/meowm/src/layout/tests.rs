@@ -23,6 +23,8 @@ fn opts() -> Options {
         gap_outer: 0,
         smart_gaps: false,
         workspaces: 9,
+        column_width: 0.5,
+        center_focused: false,
         pins: Vec::new(),
     }
 }
@@ -638,4 +640,48 @@ fn center_of(l: &Layout<Win>, id: u32) -> Point<f64, Logical> {
         f64::from(g.loc.y + g.size.h / 2),
     )
         .into()
+}
+
+#[test]
+fn scrolling_follows_focus() {
+    let mut l = one_monitor();
+    l.set_layout(LayoutTarget::Set(LayoutKind::Scrolling));
+    // One half-width column, in the middle.
+    add(&mut l, 1);
+    assert_eq!(geo(&l, 1), rect(250, 0, 500, 800));
+    add(&mut l, 2);
+    assert_eq!(geo(&l, 1), rect(0, 0, 500, 800));
+    assert_eq!(geo(&l, 2), rect(500, 0, 500, 800));
+
+    // A third column: the view scrolls so it shows, at the right edge.
+    add(&mut l, 3);
+    assert_eq!(geo(&l, 3), rect(500, 0, 500, 800));
+    assert_eq!(geo(&l, 1).loc.x, -500, "scrolled off the left");
+
+    // Focusing left twice brings the first back.
+    l.focus(FocusTarget::Dir(Direction::Left));
+    l.focus(FocusTarget::Dir(Direction::Left));
+    assert_eq!(l.focused(), Some(&Win(1)));
+    assert_eq!(geo(&l, 1).loc.x, 0);
+
+    // A new window opens next to the focused one, not at the end.
+    add(&mut l, 4);
+    let order: Vec<i32> = [1, 4, 2, 3].iter().map(|i| geo(&l, *i).loc.x).collect();
+    assert!(order.windows(2).all(|p| p[0] < p[1]), "{order:?}");
+
+    // Focus following the mouse doesn't scroll; the width keys do.
+    let before = geo(&l, 2);
+    l.hover_window(&Win(2));
+    assert_eq!(geo(&l, 2), before);
+    l.adjust_master_ratio(Adjust::Set(1.0));
+    assert_eq!(geo(&l, 2), rect(0, 0, 1000, 800));
+    l.adjust_column_width(Adjust::Delta(-0.5));
+    assert_eq!(geo(&l, 2).size.w, 500);
+    assert_eq!(l.drag_ratio(&Win(2)), Some(0.5));
+
+    // Closing the focused column focuses another, in view.
+    l.remove_window(&Win(2));
+    let f = l.focused().cloned().unwrap();
+    let g = l.tile(&f).unwrap().geometry;
+    assert!(g.loc.x >= 0 && g.loc.x + g.size.w <= 1000, "{g:?}");
 }

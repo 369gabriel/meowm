@@ -553,12 +553,7 @@ impl State {
                             self.meow.start_drag(&window, pos, true);
                             let grab = TiledMoveGrab { start, window };
                             pointer.set_grab(self, grab, serial, Focus::Clear);
-                        } else if let Some(initial) = self
-                            .meow
-                            .layout
-                            .monitor_of(&window)
-                            .map(|m| m.active_workspace().master_ratio)
-                        {
+                        } else if let Some(initial) = self.meow.layout.drag_ratio(&window) {
                             let grab = MasterRatioGrab {
                                 start,
                                 window,

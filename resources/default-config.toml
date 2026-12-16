@@ -100,8 +100,9 @@ numlock = false          # turn Num Lock on at startup
 # size = 24              # unset: $XCURSOR_SIZE, then 24
 
 [layout]
-# Layout for new workspaces: "master-stack", "monocle", "grid" or
-# "centered-master". Switch per workspace with the `layout` action.
+# Layout for new workspaces: "master-stack", "monocle", "grid",
+# "centered-master" or "scrolling". Switch per workspace with the `layout`
+# action.
 default = "master-stack"
 global = false           # true: changing the layout changes it on every
                          # workspace of every monitor at once
@@ -110,6 +111,13 @@ master_count = 1         # windows in the master area
 new_is_master = false    # new windows become the master instead of stacking
 smart_gaps = false       # no gaps when a workspace shows a single window
 workspaces = 9           # workspaces per monitor
+
+# The scrolling layout: each window is a column on a strip that can be
+# wider than the monitor; it scrolls to show the focused window. In it,
+# master-ratio (and Mod+right drag) changes the focused column's width.
+[layout.scrolling]
+column_width = 0.5       # a new column's share of the monitor's width
+center_focused = false   # keep the focused column in the middle
 
 [layout.gaps]
 inner = 6                # between windows
@@ -430,8 +438,9 @@ sensitivity = 1.0        # how far they move per finger distance
 #   workspace <N|next|prev|last>
 #   move-to-workspace <N|next|prev|last>
 #   toggle-floating | toggle-fullscreen
-#   layout <master-stack|monocle|grid|centered-master|next|prev>
+#   layout <master-stack|monocle|grid|centered-master|scrolling|next|prev>
 #   master-ratio <0.5|+0.05|-0.05>
+#   column-width <0.5|+0.1|-0.1>  the focused column's width (scrolling)
 #   master-count <1|+1|-1>
 #   focus-monitor <dir or name> | move-to-monitor <dir> | move-workspace-to-monitor <dir>
 #   screenshot <region|window|output>

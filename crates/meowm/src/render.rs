@@ -269,7 +269,15 @@ impl Meow {
                 let t = tiles.remove(i);
                 tiles.insert(floating_from - 1, t);
             }
+            // While workspaces slide, the scrolling layout's columns off the
+            // monitor would slide into view with them.
+            let sliding = offset.x != 0.0 || offset.y != 0.0;
+            let strip = sliding && mon.workspaces[ws].kind == meowm_ipc::LayoutKind::Scrolling;
+            let monitor = mon.geometry.to_f64();
             for tile in tiles.into_iter().rev() {
+                if strip && !tile.floating && !self.animated_geometry(tile, now).overlaps(monitor) {
+                    continue;
+                }
                 self.tile_elements(
                     renderer,
                     tile,

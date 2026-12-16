@@ -37,6 +37,10 @@ pub struct Options {
     pub gap_outer: i32,
     pub smart_gaps: bool,
     pub workspaces: u8,
+    /// Scrolling layout: a new column's share of the width.
+    pub column_width: f64,
+    /// Scrolling layout: keep the focused column in the middle.
+    pub center_focused: bool,
     /// Workspace id → the monitor it is kept on (connector or description).
     pub pins: Vec<(u8, String)>,
 }
@@ -54,6 +58,8 @@ impl Options {
             gap_outer: i32::from(c.gaps.outer),
             smart_gaps: c.smart_gaps,
             workspaces: c.workspaces.max(1),
+            column_width: c.scrolling.column_width,
+            center_focused: c.scrolling.center_focused,
             pins: config
                 .workspaces
                 .iter()
@@ -501,6 +507,7 @@ impl<W: LayoutElement> Layout<W> {
             let mon = &mut self.monitors[m];
             mon.switch_to(ws);
             mon.workspaces[ws].focus(w);
+            self.arrange();
         }
     }
 
@@ -587,6 +594,8 @@ impl<W: LayoutElement> Layout<W> {
         };
         if let Some(w) = next {
             ws.focus(&w);
+            // The scrolling layout brings it into view.
+            self.arrange();
         }
     }
 
@@ -776,16 +785,45 @@ impl<W: LayoutElement> Layout<W> {
             LayoutTarget::Prev => ws.kind.cycle(false),
         };
         ws.kind = kind;
+        ws.scroll_to_focused();
         if self.opts.global {
             self.global_kind = Some(kind);
             for ws in self.monitors.iter_mut().flat_map(|m| &mut m.workspaces) {
                 ws.kind = kind;
+                ws.scroll_to_focused();
             }
         }
         self.arrange();
     }
 
+    /// The focused column's width in the scrolling layout.
+    pub fn adjust_column_width(&mut self, adjust: Adjust<f64>) {
+        let opts = self.opts.clone();
+        if let Some(ws) = self.active_monitor_mut().map(Monitor::active_workspace_mut) {
+            ws.adjust_column_width(adjust, &opts);
+            self.arrange();
+        }
+    }
+
+    /// What a Mod+right drag on `w` starts from: the master ratio, or its
+    /// column's width in the scrolling layout.
+    pub fn drag_ratio(&self, w: &W) -> Option<f64> {
+        let (m, wsi) = self.find(w)?;
+        let ws = &self.monitors[m].workspaces[wsi];
+        if ws.kind == LayoutKind::Scrolling {
+            ws.column_width(w, &self.opts)
+        } else {
+            Some(ws.master_ratio)
+        }
+    }
+
     pub fn adjust_master_ratio(&mut self, adjust: Adjust<f64>) {
+        if self
+            .active_monitor()
+            .is_some_and(|m| m.active_workspace().kind == LayoutKind::Scrolling)
+        {
+            return self.adjust_column_width(adjust);
+        }
         if let Some(ws) = self.active_monitor_mut().map(Monitor::active_workspace_mut) {
             ws.master_ratio = adjust.apply(ws.master_ratio).clamp(0.05, 0.95);
             self.arrange();
@@ -935,6 +973,12 @@ impl<W: LayoutElement> Layout<W> {
                 } else {
                     initial - 2.0 * dx
                 }
+            }
+            // The dragged column's width.
+            LayoutKind::Scrolling => {
+                ws.set_column_width(w, initial + dx);
+                self.arrange();
+                return;
             }
             LayoutKind::Monocle | LayoutKind::Grid => return,
         };

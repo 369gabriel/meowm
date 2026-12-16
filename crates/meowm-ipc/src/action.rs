@@ -161,14 +161,18 @@ pub enum LayoutKind {
     Grid,
     /// Masters in the middle, the rest split between the left and right columns.
     CenteredMaster,
+    /// Windows side by side in columns on a strip wider than the monitor,
+    /// which scrolls to show the focused one.
+    Scrolling,
 }
 
 impl LayoutKind {
-    pub const ALL: [LayoutKind; 4] = [
+    pub const ALL: [LayoutKind; 5] = [
         Self::MasterStack,
         Self::Monocle,
         Self::Grid,
         Self::CenteredMaster,
+        Self::Scrolling,
     ];
 
     pub const fn as_str(self) -> &'static str {
@@ -177,6 +181,7 @@ impl LayoutKind {
             Self::Monocle => "monocle",
             Self::Grid => "grid",
             Self::CenteredMaster => "centered-master",
+            Self::Scrolling => "scrolling",
         }
     }
 
@@ -201,7 +206,7 @@ impl FromStr for LayoutKind {
             .find(|k| k.as_str() == s)
             .ok_or_else(|| {
                 ParseActionError::new(format!(
-                    "expected a layout (master-stack, monocle, grid, centered-master), got `{s}`"
+                    "expected a layout (master-stack, monocle, grid, centered-master, scrolling), got `{s}`"
                 ))
             })
     }
@@ -452,6 +457,8 @@ pub enum Action {
     Layout(LayoutTarget),
     MasterRatio(Adjust<f64>),
     MasterCount(Adjust<i32>),
+    /// The focused column's share of the width, in the scrolling layout.
+    ColumnWidth(Adjust<f64>),
     FocusMonitor(MonitorTarget),
     MoveToMonitor(Direction),
     MoveWorkspaceToMonitor(Direction),
@@ -498,6 +505,7 @@ impl Action {
             Self::Layout(_) => "layout",
             Self::MasterRatio(_) => "master-ratio",
             Self::MasterCount(_) => "master-count",
+            Self::ColumnWidth(_) => "column-width",
             Self::FocusMonitor(_) => "focus-monitor",
             Self::MoveToMonitor(_) => "move-to-monitor",
             Self::MoveWorkspaceToMonitor(_) => "move-workspace-to-monitor",
@@ -604,6 +612,16 @@ impl FromStr for Action {
                 }
             }),
             "master-count" => one_arg()?.parse().map(Self::MasterCount),
+            "column-width" => one_arg()?.parse().and_then(|a: Adjust<f64>| {
+                let (Adjust::Set(v) | Adjust::Delta(v)) = a;
+                if v.is_finite() {
+                    Ok(Self::ColumnWidth(a))
+                } else {
+                    Err(ParseActionError::new(format!(
+                        "column-width needs a finite number, got `{v}`"
+                    )))
+                }
+            }),
             // Names ("make model serial") may contain spaces.
             "focus-monitor" => rest.parse().map(Self::FocusMonitor),
             "move-to-monitor" => one_arg()?.parse().map(Self::MoveToMonitor),
@@ -662,7 +680,7 @@ impl fmt::Display for Action {
             Self::Focus(t) | Self::Move(t) => write!(f, " {t}"),
             Self::Workspace(t) | Self::MoveToWorkspace(t) => write!(f, " {t}"),
             Self::Layout(t) => write!(f, " {t}"),
-            Self::MasterRatio(a) => write!(f, " {a}"),
+            Self::MasterRatio(a) | Self::ColumnWidth(a) => write!(f, " {a}"),
             Self::MasterCount(a) => write!(f, " {a}"),
             Self::FocusMonitor(t) => write!(f, " {t}"),
             Self::MoveToMonitor(d) | Self::MoveWorkspaceToMonitor(d) => {
@@ -818,6 +836,9 @@ mod tests {
             "master-count +1",
             "master-count -1",
             "master-count 2",
+            "column-width 0.5",
+            "column-width +0.1",
+            "layout scrolling",
             "focus-monitor right",
             "move-to-monitor up",
             "move-workspace-to-monitor down",
@@ -916,9 +937,7 @@ mod tests {
     #[test]
     fn layout_cycles() {
         assert_eq!(LayoutKind::MasterStack.cycle(true), LayoutKind::Monocle);
-        assert_eq!(
-            LayoutKind::MasterStack.cycle(false),
-            LayoutKind::CenteredMaster
-        );
+        assert_eq!(LayoutKind::MasterStack.cycle(false), LayoutKind::Scrolling);
+        assert_eq!(LayoutKind::Scrolling.cycle(true), LayoutKind::MasterStack);
     }
 }

@@ -96,6 +96,7 @@ pub fn layout_symbol(layout: &str) -> &str {
         "monocle" => "[M]",
         "grid" => "###",
         "centered-master" => "|M|",
+        "scrolling" => "[|>",
         other => other,
     }
 }

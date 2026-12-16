@@ -55,6 +55,7 @@ impl State {
             Action::Layout(t) => layout.set_layout(t),
             Action::MasterRatio(a) => layout.adjust_master_ratio(a),
             Action::MasterCount(a) => layout.adjust_master_count(a),
+            Action::ColumnWidth(a) => layout.adjust_column_width(a),
             Action::FocusMonitor(meowm_ipc::MonitorTarget::Dir(d)) => layout.focus_monitor(d),
             Action::FocusMonitor(meowm_ipc::MonitorTarget::Name(n)) => {
                 if !layout.focus_monitor_named(&n) {

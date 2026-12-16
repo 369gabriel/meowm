@@ -406,6 +406,14 @@ impl App {
                 self.model.apps = apps;
                 self.update_results(true);
             }
+            Update::WallpaperFolder(picked) => match picked {
+                Ok(Some(folder)) => self.add_wallpaper_folder(&folder),
+                Ok(None) => {}
+                Err(err) => {
+                    warn!("{err}");
+                    self.model.wallpapers.note = Some(err);
+                }
+            },
             Update::BtPrompt(p) => {
                 let new = p.is_some();
                 self.model.bt_prompt = p;
@@ -953,6 +961,32 @@ impl App {
             .collect();
         self.services.thumbnails.request(wanted);
         self.mark_dirty();
+    }
+
+    /// Adds `folder` to `wallpaper.folders` (unless it's offered already)
+    /// and shows its pictures.
+    fn add_wallpaper_folder(&mut self, folder: &std::path::Path) {
+        if !folder.is_dir() {
+            self.model.wallpapers.note =
+                Some(format!("{} isn't a folder", wallpapers::tilde(folder)));
+            return;
+        }
+        let folder = folder
+            .canonicalize()
+            .unwrap_or_else(|_| folder.to_path_buf());
+        if !self.model.wallpapers.folders.contains(&folder)
+            && let Some(list) = wallpapers::with_folder(&self.config, &folder)
+        {
+            self.set_config(&["wallpaper", "folders"], &config_edit::Setting::List(list));
+        }
+        self.find_wallpapers();
+        let picker = &mut self.model.wallpapers;
+        if let Some(i) = picker.folders.iter().position(|f| *f == folder)
+            && i != picker.folder
+        {
+            picker.folder = i;
+            self.scan_wallpapers();
+        }
     }
 
     fn open_settings(&mut self) {
@@ -1796,6 +1830,23 @@ impl App {
             Msg::WallpaperFolder(i) => {
                 self.model.wallpapers.folder = i;
                 self.scan_wallpapers();
+                return;
+            }
+            Msg::AddWallpaperFolder => {
+                self.model.wallpapers.note = None;
+                self.mark_dirty();
+                return self.services.send(Command::PickWallpaperFolder);
+            }
+            Msg::RemoveWallpaperFolder(folder) => {
+                if let Some(list) = wallpapers::without_folder(&self.config, &folder) {
+                    let setting = if list.is_empty() {
+                        config_edit::Setting::Unset
+                    } else {
+                        config_edit::Setting::List(list)
+                    };
+                    self.set_config(&["wallpaper", "folders"], &setting);
+                    self.find_wallpapers();
+                }
                 return;
             }
             Msg::SettingsPage(page) => {

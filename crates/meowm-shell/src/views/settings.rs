@@ -18,7 +18,7 @@ use crate::{
     model::{Model, Msg, SettingsPage},
     services::apps::DesktopApp,
     services::audio::AudioCommand,
-    wallpapers::{expand, tilde},
+    wallpapers::{self, expand, tilde},
 };
 
 const PAD: f32 = 24.0;
@@ -776,32 +776,59 @@ fn wallpaper(model: &Model, config: &Config, look: &Look, width: f32, rows: &mut
 
     // Pictures to choose from.
     section(look, rows, "Pictures");
+    let add = small(
+        look,
+        "Add folder…",
+        290,
+        Some(Msg::AddWallpaperFolder),
+        false,
+    );
+    if let Some(err) = &picker.note {
+        rows.push(Node::shrinking(
+            err.clone(),
+            look.sized(0.9, look.warning, false),
+        ));
+    }
     if picker.folders.is_empty() {
         rows.push(note(
             look,
-            "No picture folders: put some in ~/Pictures/Wallpapers",
+            "No picture folders: add one, or put pictures in ~/Pictures/Wallpapers",
         ));
+        rows.push(Node::row(vec![add], 0.0));
         return;
     }
-    rows.push(choices(
-        look,
-        300,
-        picker
-            .folders
-            .iter()
-            .enumerate()
-            .map(|(i, f)| {
-                (
-                    f.file_name()
-                        .map_or_else(|| tilde(f), |n| n.to_string_lossy().into_owned()),
-                    i == picker.folder,
-                    Msg::WallpaperFolder(i),
-                )
-            })
-            .collect(),
-    ));
+    let mut folders: Vec<Node<Msg>> = picker
+        .folders
+        .iter()
+        .enumerate()
+        .map(|(i, f)| {
+            let name = f
+                .file_name()
+                .map_or_else(|| tilde(f), |n| n.to_string_lossy().into_owned());
+            small(
+                look,
+                &name,
+                300 + i as u64,
+                Some(Msg::WallpaperFolder(i)),
+                i == picker.folder,
+            )
+        })
+        .collect();
+    folders.push(add);
+    rows.push(Node::row(folders, 6.0));
     if let Some(f) = picker.folders.get(picker.folder) {
-        rows.push(note(look, &tilde(f)));
+        let mut line = vec![note(look, &tilde(f))];
+        // Only the ones added here can be taken out.
+        if wallpapers::without_folder(config, f).is_some() {
+            line.push(small(
+                look,
+                "Remove folder",
+                291,
+                Some(Msg::RemoveWallpaperFolder(f.clone())),
+                false,
+            ));
+        }
+        rows.push(Node::row(line, 10.0));
     }
     let files: Vec<_> = picker
         .files

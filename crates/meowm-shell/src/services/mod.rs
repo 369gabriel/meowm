@@ -10,6 +10,7 @@ pub mod bluetooth;
 pub mod icons;
 pub mod network;
 pub mod notifications;
+pub mod portal;
 pub mod power;
 pub mod thumbnails;
 pub mod tray;
@@ -61,6 +62,9 @@ pub enum Update {
     NotificationClosed(u32),
     /// The installed apps, by name.
     Apps(Arc<Vec<apps::DesktopApp>>),
+    /// The folder picked to add to the wallpaper picker (`None`:
+    /// cancelled), or why there's no folder picker.
+    WallpaperFolder(Result<Option<std::path::PathBuf>, String>),
 }
 
 /// Something for a service to do.
@@ -75,6 +79,8 @@ pub enum Command {
     Tray(tray::TrayCommand),
     Notif(notifications::NotifCommand),
     Apps(apps::AppsRequest),
+    /// Opens the portal's folder picker, for the wallpapers.
+    PickWallpaperFolder,
 }
 
 /// Where services send updates.
@@ -202,6 +208,14 @@ fn run(updates: Updates, commands: async_channel::Receiver<Command>, agents: Age
                     }
                     (Command::Notif(c), _, Some(session)) => {
                         notifications::command(session, &notif_state, c).await
+                    }
+                    (Command::PickWallpaperFolder, _, session) => {
+                        let picked = match session {
+                            Some(s) => portal::pick_folder(s, "Add a wallpaper folder").await,
+                            None => Err("no session bus, so no folder picker".into()),
+                        };
+                        updates.send(Update::WallpaperFolder(picked));
+                        Ok(())
                     }
                     (Command::Tray(_) | Command::Notif(_), _, None)
                     | (Command::Audio(_) | Command::Apps(_), _, _) => Ok(()),

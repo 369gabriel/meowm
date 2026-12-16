@@ -363,6 +363,9 @@ pub struct Wallpaper {
     /// color. `[[output]] wallpaper = "..."` sets one per monitor.
     pub path: Option<String>,
     pub mode: WallpaperMode,
+    /// More folders for the settings' wallpaper picker, besides the usual
+    /// ones (`~/Pictures/Wallpapers`...) and the current wallpaper's.
+    pub folders: Vec<String>,
 }
 
 /// `[xwayland]`: X11 apps, through xwayland-satellite.

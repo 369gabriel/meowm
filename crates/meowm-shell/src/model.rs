@@ -51,6 +51,10 @@ pub enum Msg {
     SettingsPage(SettingsPage),
     /// The wallpaper picker shows this folder (of `Picker::folders`).
     WallpaperFolder(usize),
+    /// Asks for a folder to add to the wallpaper picker.
+    AddWallpaperFolder,
+    /// Takes an added folder out of the wallpaper picker.
+    RemoveWallpaperFolder(std::path::PathBuf),
     /// Writes a value into meowm.toml (by its path of keys).
     SetConfig(&'static [&'static str], crate::config_edit::Setting),
     /// Makes an app (by desktop file ID) open a kind of file or link.

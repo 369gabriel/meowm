@@ -13,6 +13,8 @@ pub enum Setting {
     Int(i64),
     Float(f64),
     Str(String),
+    /// An array of strings.
+    List(Vec<String>),
     /// Takes the key out: back to the built-in default.
     Unset,
 }
@@ -63,6 +65,7 @@ pub fn set_in(text: &str, keys: &[&str], setting: &Setting) -> Result<String, St
         Setting::Int(i) => Value::from(*i),
         Setting::Float(f) => Value::from((f * 1000.0).round() / 1000.0),
         Setting::Str(s) => Value::from(s.as_str()),
+        Setting::List(l) => Value::Array(l.iter().map(String::as_str).collect()),
         Setting::Unset => {
             table.remove(last);
             return Ok(doc.to_string());
@@ -125,6 +128,21 @@ mod tests {
         assert!(!new.contains("lock ="), "{new}");
         // Unsetting what isn't there changes nothing.
         assert_eq!(set_in("", &["idle", "dim"], &Setting::Unset).unwrap(), "");
+    }
+
+    #[test]
+    fn lists_of_strings() {
+        let text = "[wallpaper]\nmode = \"fill\"\n";
+        let new = set_in(
+            text,
+            &["wallpaper", "folders"],
+            &Setting::List(vec!["~/Art".into(), "/srv/pics".into()]),
+        )
+        .unwrap();
+        assert_eq!(
+            new,
+            "[wallpaper]\nmode = \"fill\"\nfolders = [\"~/Art\", \"/srv/pics\"]\n"
+        );
     }
 
     #[test]

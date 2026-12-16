@@ -161,6 +161,8 @@ radius = 20              # strength, in logical pixels
 # path = "~/Pictures/wallpaper.jpg"  # PNG, JPEG or WebP; unset = background color
 mode = "fill"            # "fill" (crop to cover), "fit" (whole image),
                          # "stretch", "center" or "tile"
+# folders = ["~/Art"]    # more folders for the settings' picker, besides
+                         # ~/Pictures/Wallpapers and the like
 
 [idle]
 # After this long without input (e.g. "30s", "5m", "1h"; unset = never).

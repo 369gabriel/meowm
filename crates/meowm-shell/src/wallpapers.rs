@@ -30,8 +30,9 @@ pub fn tilde(path: &Path) -> String {
     }
 }
 
-/// Folders worth looking in: those of the wallpapers set now, then the
-/// usual places. Only ones that exist, each once.
+/// Folders worth looking in: those of the wallpapers set now, the ones
+/// added (`wallpaper.folders`), then the usual places. Only ones that
+/// exist, each once.
 pub fn folders(config: &Config) -> Vec<PathBuf> {
     let set = config
         .wallpaper
@@ -39,6 +40,7 @@ pub fn folders(config: &Config) -> Vec<PathBuf> {
         .iter()
         .chain(config.output.iter().filter_map(|o| o.wallpaper.as_ref()))
         .filter_map(|p| expand(p).parent().map(Path::to_path_buf));
+    let added = config.wallpaper.folders.iter().map(|f| expand(f));
     let usual = home().into_iter().flat_map(|h| {
         [
             "Pictures/Wallpapers",
@@ -51,7 +53,7 @@ pub fn folders(config: &Config) -> Vec<PathBuf> {
         .map(|p| h.join(p))
     });
     let mut out: Vec<PathBuf> = Vec::new();
-    for dir in set.chain(usual) {
+    for dir in set.chain(added).chain(usual) {
         let dir = dir.canonicalize().unwrap_or(dir);
         if dir.is_dir() && !out.contains(&dir) {
             out.push(dir);
@@ -80,6 +82,36 @@ pub fn scan(folder: &Path) -> Vec<PathBuf> {
     out
 }
 
+/// `wallpaper.folders` with `folder` added (as `~/x` when in the home
+/// folder); `None` if it's there already.
+pub fn with_folder(config: &Config, folder: &Path) -> Option<Vec<String>> {
+    if added(config, folder).is_some() {
+        return None;
+    }
+    let mut list = config.wallpaper.folders.clone();
+    list.push(tilde(folder));
+    Some(list)
+}
+
+/// `wallpaper.folders` without `folder`; `None` if it isn't one of them.
+pub fn without_folder(config: &Config, folder: &Path) -> Option<Vec<String>> {
+    let i = added(config, folder)?;
+    let mut list = config.wallpaper.folders.clone();
+    list.remove(i);
+    Some(list)
+}
+
+/// Where `folder` is in `wallpaper.folders`.
+fn added(config: &Config, folder: &Path) -> Option<usize> {
+    let same = |p: PathBuf| p.canonicalize().unwrap_or(p);
+    let folder = same(folder.to_path_buf());
+    config
+        .wallpaper
+        .folders
+        .iter()
+        .position(|f| same(expand(f)) == folder)
+}
+
 /// The picker's state.
 #[derive(Default)]
 pub struct Picker {
@@ -88,6 +120,8 @@ pub struct Picker {
     pub files: Vec<PathBuf>,
     /// Made so far; `None` for files that aren't pictures after all.
     pub thumbs: std::collections::HashMap<PathBuf, Option<meowm_ui::Image>>,
+    /// Why a folder couldn't be added.
+    pub note: Option<String>,
 }
 
 #[cfg(test)]
@@ -103,6 +137,22 @@ mod tests {
         assert_eq!(tilde(&p), "~/Pictures/a.jpg");
         assert_eq!(expand("~/Pictures/a.jpg"), p);
         assert_eq!(tilde(Path::new("/etc/x.png")), "/etc/x.png");
+    }
+
+    #[test]
+    fn adds_and_removes_folders_once() {
+        let dir = std::env::temp_dir().join(format!("meowm-wpf-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut config = Config::default();
+        let list = with_folder(&config, &dir).unwrap();
+        assert_eq!(list, [tilde(&dir)]);
+        config.wallpaper.folders = list;
+        assert!(folders(&config).contains(&dir.canonicalize().unwrap()));
+        // Not twice, even written another way.
+        assert_eq!(with_folder(&config, &dir.join(".")), None);
+        assert_eq!(without_folder(&config, &dir), Some(Vec::new()));
+        assert_eq!(without_folder(&config, Path::new("/nowhere")), None);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

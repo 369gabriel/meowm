@@ -55,6 +55,10 @@ pub enum Icon {
         off: bool,
     },
     Search,
+    /// Keyboard and pointer settings.
+    Keyboard,
+    /// Workspaces, windows in a grid.
+    Grid,
 }
 
 impl Icon {
@@ -90,6 +94,8 @@ impl Icon {
             Self::Bell { off: true } => "Notifications, do not disturb",
             Self::Bell { .. } => "Notifications",
             Self::Search => "Search",
+            Self::Keyboard => "Keyboard",
+            Self::Grid => "Workspaces",
         }
     }
 }
@@ -469,6 +475,25 @@ pub fn draw(pixmap: &mut Pixmap, icon: Icon, rect: Rect, color: Color) {
             b.move_to(15.5, 15.5);
             b.line_to(20.5, 20.5);
         }),
+        Icon::Keyboard => {
+            p.stroke(1.8, |b| rounded(b, 2.5, 6.0, 19.0, 12.0, 2.0));
+            p.fill(|b| {
+                for y in [9.5, 12.5] {
+                    for x in [6.0, 9.33, 12.67, 16.0] {
+                        b.push_rect(
+                            tiny_skia::Rect::from_xywh(x - 0.9, y - 0.9, 1.8, 1.8).unwrap(),
+                        );
+                    }
+                }
+                b.push_rect(tiny_skia::Rect::from_xywh(8.0, 14.6, 8.0, 1.8).unwrap());
+            });
+        }
+        Icon::Grid => p.stroke(1.8, |b| {
+            rounded(b, 3.5, 3.5, 7.0, 7.0, 1.5);
+            rounded(b, 13.5, 3.5, 7.0, 7.0, 1.5);
+            rounded(b, 3.5, 13.5, 7.0, 7.0, 1.5);
+            rounded(b, 13.5, 13.5, 7.0, 7.0, 1.5);
+        }),
     }
 }
 
@@ -523,6 +548,8 @@ mod tests {
             Icon::Bell { off: false },
             Icon::Bell { off: true },
             Icon::Search,
+            Icon::Keyboard,
+            Icon::Grid,
         ];
         for icon in all {
             let mut pix = Pixmap::new(24, 24).unwrap();

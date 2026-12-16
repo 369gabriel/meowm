@@ -6,6 +6,7 @@ mod launcher;
 mod network;
 mod notifications;
 mod power;
+mod settings;
 mod tray;
 
 use meowm_config::{
@@ -22,6 +23,7 @@ pub use self::{
     network::{network_panel, password_ok},
     notifications::{center_panel, popups_view},
     power::{battery_panel, needs_confirm, power_panel},
+    settings::{settings_page, settings_sidebar},
     tray::tray_panel,
 };
 use crate::model::{Model, Msg, PanelKind};

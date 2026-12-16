@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Settings
+GenericName=meowm Settings
+Comment=Sound, power, network, Bluetooth, input and workspaces
+Exec=meowm-settings
+Icon=preferences-system
+Categories=Settings;
+Keywords=sound;audio;power;battery;wifi;network;bluetooth;keyboard;touchpad;mouse;workspaces;
+OnlyShowIn=meowm;

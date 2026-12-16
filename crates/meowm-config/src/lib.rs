@@ -260,6 +260,10 @@ pub struct Layout {
     /// Workspaces per monitor.
     #[serde(deserialize_with = "workspace_count")]
     pub workspaces: u8,
+    /// Only the workspaces in use, and one empty one after them, can be
+    /// reached; an empty one between used ones closes once left, and the
+    /// ones after it move up. `workspaces` is then the most there can be.
+    pub dynamic_workspaces: bool,
     /// How workspaces are laid out: switching slides them up and down
     /// (vertical) or sideways, and the overview stacks them that way.
     pub workspace_direction: SwipeAxis,
@@ -277,6 +281,7 @@ impl Default for Layout {
             scrolling: Scrolling::default(),
             smart_gaps: false,
             workspaces: 9,
+            dynamic_workspaces: true,
             workspace_direction: SwipeAxis::Vertical,
         }
     }

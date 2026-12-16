@@ -1667,6 +1667,7 @@ dependencies = [
  "serde_json",
  "smithay-client-toolkit 0.20.0",
  "tiny-skia",
+ "toml_edit",
  "tracing",
  "tracing-subscriber",
  "wayland-protocols",
@@ -3096,6 +3097,7 @@ dependencies = [
  "indexmap",
  "toml_datetime",
  "toml_parser",
+ "toml_writer",
  "winnow",
 ]
 

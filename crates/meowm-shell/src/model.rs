@@ -30,9 +30,25 @@ pub enum PanelKind {
     Notifications,
 }
 
+/// A page of the settings window.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SettingsPage {
+    #[default]
+    Sound,
+    Power,
+    Network,
+    Bluetooth,
+    Input,
+    Workspaces,
+}
+
 /// What clicking, scrolling or typing does.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Msg {
+    /// Shows a page of the settings window.
+    SettingsPage(SettingsPage),
+    /// Writes a value into meowm.toml (by its path of keys).
+    SetConfig(&'static [&'static str], crate::config_edit::Setting),
     Workspace {
         output: String,
         id: u8,
@@ -75,6 +91,11 @@ pub enum Msg {
     /// Connects a device, pairing it first if needed.
     BtConnect(String),
     BtDisconnect(String),
+    /// Opens (or with `None` closes) a device's options in the panel.
+    BtMenu(Option<String>),
+    BtTrust(String, bool),
+    /// Asks before forgetting the open device.
+    BtForgetAsk(bool),
     BtForget(String),
     /// Yes or no to a pairing question.
     BtAnswer(bool),
@@ -183,6 +204,8 @@ pub struct TrayMenuState {
 
 #[derive(Default)]
 pub struct Model {
+    /// The settings window's page.
+    pub settings_page: SettingsPage,
     pub workspaces: Vec<WorkspaceInfo>,
     pub windows: Vec<WindowInfo>,
     pub outputs: Vec<OutputInfo>,
@@ -207,6 +230,9 @@ pub struct Model {
     pub password: String,
     pub bluetooth: Option<Bluetooth>,
     pub bt_prompt: Option<BtPrompt>,
+    /// The device whose options the Bluetooth panel shows, and whether
+    /// forgetting it waits for a yes.
+    pub bt_menu: Option<(String, bool)>,
     pub tray: Vec<TrayItem>,
     pub tray_menu: Option<TrayMenuState>,
     /// Notifications, newest first.

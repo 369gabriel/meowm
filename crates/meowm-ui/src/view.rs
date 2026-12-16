@@ -472,6 +472,44 @@ impl<M> Scene<M> {
         }
     }
 
+    /// Moves everything by (`dx`, `dy`) physical pixels: for scrolling,
+    /// and for putting scenes side by side.
+    pub fn translate(&mut self, dx: f32, dy: f32) {
+        let shift = |r: &mut Rect| {
+            r.x += dx;
+            r.y += dy;
+        };
+        for op in &mut self.ops {
+            match op {
+                Op::Fill { rect, .. }
+                | Op::Icon { rect, .. }
+                | Op::Image { rect, .. }
+                | Op::Border { rect, .. } => shift(rect),
+                Op::Text {
+                    x, y, clip_right, ..
+                } => {
+                    *x += dx;
+                    *y += dy;
+                    *clip_right += dx;
+                }
+            }
+        }
+        for r in &mut self.regions {
+            shift(&mut r.rect);
+        }
+        for a in &mut self.access {
+            shift(&mut a.rect);
+        }
+    }
+
+    /// Adds `other` on top of this scene. Keys must not clash.
+    pub fn append(&mut self, other: Scene<M>) {
+        self.ops.extend(other.ops);
+        self.regions.extend(other.regions);
+        self.access.extend(other.access);
+        self.size = (self.size.0.max(other.size.0), self.size.1.max(other.size.1));
+    }
+
     pub fn region_at(&self, x: f32, y: f32) -> Option<&Region<M>> {
         self.regions.iter().rev().find(|r| r.rect.contains(x, y))
     }

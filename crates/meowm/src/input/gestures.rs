@@ -296,7 +296,7 @@ impl State {
             monitor: mon.name.clone(),
             pointer: pos,
             start,
-            count: mon.workspaces.len(),
+            count: mon.reachable(self.meow.config.layout.dynamic_workspaces),
             samples: VecDeque::new(),
         });
     }

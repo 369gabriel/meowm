@@ -60,14 +60,15 @@ numlock = false          # turn Num Lock on at startup
 
 # Pointer devices. Settings go per device type: [input.touchpad],
 # [input.mouse], [input.trackpoint], [input.trackball], [input.tablet],
-# [input.touch]. Anything left out keeps the device's own default.
+# [input.touch]. Anything left out keeps the device's own default, except
+# that touchpads tap to click and scroll naturally unless set to false.
 #
 # [input.touchpad]
-# tap = true
+# tap = true                        # tapping clicks (default true)
 # tap_button_map = "lrm"            # or "lmr"
 # tap_drag = true
 # drag_lock = "off"                 # "off", "timeout" or "sticky"
-# natural_scroll = true
+# natural_scroll = true             # content follows the fingers (default true)
 # accel_profile = "adaptive"        # or "flat"
 # accel_speed = 0.2                 # -1 to 1
 # scroll_method = "two-finger"      # "two-finger", "edge", "on-button-down", "none"
@@ -110,7 +111,11 @@ master_ratio = 0.55      # share of the width taken by the master area
 master_count = 1         # windows in the master area
 new_is_master = false    # new windows become the master instead of stacking
 smart_gaps = false       # no gaps when a workspace shows a single window
-workspaces = 9           # workspaces per monitor
+workspaces = 9           # workspaces per monitor (the most, if dynamic)
+dynamic_workspaces = true # only the workspaces in use and one empty one
+                         # after them: open something on 1 and only 1 shows,
+                         # with 2 to move on to; an emptied one in between
+                         # closes and the ones after it move up
 workspace_direction = "vertical" # or "horizontal": switching slides them
                          # up and down (or sideways), and the overview
                          # stacks them that way
@@ -553,12 +558,13 @@ sensitivity = 1.0        # how far they move per finger distance
 "Mod+Alt+L" = { action = "lock", repeat = false }
 
 # meowm-shell: the app launcher, the notification center (and closing the
-# popups, do-not-disturb) and the power menu.
+# popups, do-not-disturb), the power menu and the settings window.
 "Mod+R" = { action = "launcher", repeat = false }
 "Mod+N" = { action = "notifications", repeat = false }
 "Mod+Shift+N" = { action = "dismiss-notifications", repeat = false }
 "Mod+Ctrl+N" = { action = "do-not-disturb", repeat = false }
 "Mod+Ctrl+R" = { action = "power-menu", repeat = false }
+"Mod+S" = { action = "settings", repeat = false }
 
 # Media keys, handled by meowm itself (no wpctl/playerctl/brightnessctl).
 # They work on the lock screen too.

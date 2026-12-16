@@ -987,6 +987,49 @@ impl State {
         feedback
     }
 
+    /// Dynamic workspaces: closes the empty ones between used ones, on
+    /// monitors that are still (not sliding, swiped or in the overview),
+    /// so nothing jumps.
+    fn compact_workspaces(&mut self) {
+        let meow = &self.meow;
+        if !meow.config.layout.dynamic_workspaces || meow.overview_shown() {
+            return;
+        }
+        let now = meow.now();
+        let still: Vec<String> = meow
+            .layout
+            .monitors()
+            .iter()
+            .filter(|m| {
+                meow.workspace_swipe
+                    .as_ref()
+                    .is_none_or(|s| s.monitor != m.name)
+                    && meow.workspace_view.get(&m.name).is_none_or(|a| {
+                        a.is_done(now) && (a.value(now) - m.active_index() as f64).abs() < 1e-3
+                    })
+            })
+            .map(|m| m.name.clone())
+            .collect();
+        for name in still {
+            if !self.meow.layout.compact_workspaces(&name) {
+                continue;
+            }
+            // Same workspace on screen, at its new place.
+            let active = self
+                .meow
+                .layout
+                .monitor(&name)
+                .map_or(0, |m| m.active_index());
+            self.meow
+                .workspace_view
+                .insert(name.clone(), crate::anim::Anim::fixed(active as f64));
+            self.meow.update_animations();
+            if let Some(output) = self.meow.output_by_name(&name).cloned() {
+                self.backend.queue_redraw(&output);
+            }
+        }
+    }
+
     /// Runs after every event loop dispatch.
     pub fn refresh_and_flush(&mut self) {
         self.meow.popups.cleanup();
@@ -995,6 +1038,7 @@ impl State {
         }
         self.refresh_wlr_toplevels();
         self.refresh_output_management();
+        self.compact_workspaces();
         self.refresh_ipc();
         crate::backend::redraw_queued(self);
         if let Err(err) = self.meow.display_handle.flush_clients() {

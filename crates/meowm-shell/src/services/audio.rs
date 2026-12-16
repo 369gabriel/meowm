@@ -33,6 +33,8 @@ use super::{Update, Updates};
 /// A speaker or a microphone.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Device {
+    /// The server's number for it, which streams refer to.
+    pub index: u32,
     /// The server's name for it, used to address it.
     pub name: String,
     /// For people: "Built-in Audio Analog Stereo".
@@ -51,6 +53,8 @@ pub struct Stream {
     pub title: String,
     pub volume: f32,
     pub muted: bool,
+    /// The speaker it plays on (a [`Device::index`]).
+    pub sink: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -103,6 +107,14 @@ impl Audio {
                 .iter_mut()
                 .find(|s| s.index == *i)
                 .map(|s| s.muted = *m),
+            AudioCommand::MoveStream(i, sink) => {
+                let to = self.sinks.iter().find(|d| d.name == *sink).map(|d| d.index);
+                self.streams
+                    .iter_mut()
+                    .find(|s| s.index == *i)
+                    .zip(to)
+                    .map(|(s, to)| s.sink = to)
+            }
         };
     }
 }
@@ -117,6 +129,8 @@ pub enum AudioCommand {
     DefaultSource(String),
     StreamVolume(u32, f32),
     StreamMute(u32, bool),
+    /// Moves an app's sound to another speaker (by name).
+    MoveStream(u32, String),
 }
 
 impl AudioCommand {
@@ -320,6 +334,7 @@ fn refresh(context: &Context, building: &Rc<RefCell<Option<Building>>>) {
                 let name = text(i.name.as_ref());
                 b.volumes.insert(Target::Sink(name.clone()), i.volume);
                 b.audio.sinks.push(Device {
+                    index: i.index,
                     description: text(i.description.as_ref()),
                     name,
                     volume: fraction(&i.volume),
@@ -339,6 +354,7 @@ fn refresh(context: &Context, building: &Rc<RefCell<Option<Building>>>) {
                 let name = text(i.name.as_ref());
                 b.volumes.insert(Target::Source(name.clone()), i.volume);
                 b.audio.sources.push(Device {
+                    index: i.index,
                     description: text(i.description.as_ref()),
                     name,
                     volume: fraction(&i.volume),
@@ -371,6 +387,7 @@ fn refresh(context: &Context, building: &Rc<RefCell<Option<Building>>>) {
                     title,
                     volume: fraction(&i.volume),
                     muted: i.mute,
+                    sink: i.sink,
                 });
             }
             ListResult::Item(_) => {}
@@ -423,6 +440,9 @@ fn apply(context: &mut Context, volumes: &mut HashMap<Target, ChannelVolumes>, c
         }
         AudioCommand::DefaultSource(n) => {
             context.set_default_source(&n, |_| {});
+        }
+        AudioCommand::MoveStream(idx, sink) => {
+            i.move_sink_input_by_name(idx, &sink, None);
         }
     }
 }

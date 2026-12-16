@@ -23,6 +23,7 @@ fn opts() -> Options {
         gap_outer: 0,
         smart_gaps: false,
         workspaces: 9,
+        dynamic: false,
         column_width: 0.5,
         center_focused: false,
         pins: Vec::new(),
@@ -684,4 +685,61 @@ fn scrolling_follows_focus() {
     let f = l.focused().cloned().unwrap();
     let g = l.tile(&f).unwrap().geometry;
     assert!(g.loc.x >= 0 && g.loc.x + g.size.w <= 1000, "{g:?}");
+}
+
+#[test]
+fn dynamic_workspaces_reach_one_past_the_last_used() {
+    let mut o = opts();
+    o.dynamic = true;
+    let mut l = Layout::new(o);
+    l.add_monitor("A", "A", rect(0, 0, 1000, 800));
+    let active = |l: &Layout<Win>| l.monitors()[0].active_index();
+    let reachable = |l: &Layout<Win>| l.monitors()[0].reachable(true);
+
+    // Nothing open: only 1, itself the empty one.
+    assert_eq!(reachable(&l), 1);
+    l.switch_workspace(WorkspaceTarget::Next);
+    assert_eq!(active(&l), 0);
+    add(&mut l, 1);
+    assert_eq!(reachable(&l), 2);
+    // Next stops at the empty one; it doesn't wrap round.
+    l.switch_workspace(WorkspaceTarget::Next);
+    assert_eq!(active(&l), 1);
+    l.switch_workspace(WorkspaceTarget::Next);
+    assert_eq!(active(&l), 1);
+    l.switch_workspace(WorkspaceTarget::Prev);
+    l.switch_workspace(WorkspaceTarget::Prev);
+    assert_eq!(active(&l), 0);
+    // Too far: the empty one after the used ones.
+    l.switch_workspace(WorkspaceTarget::Index(7));
+    assert_eq!(active(&l), 1);
+    add(&mut l, 2);
+    assert_eq!(reachable(&l), 3);
+
+    // Windows on 1 and 3, 2 emptied and left: 2 closes, 3 becomes 2.
+    l.switch_workspace(WorkspaceTarget::Index(3));
+    add(&mut l, 3);
+    l.switch_workspace(WorkspaceTarget::Index(2));
+    l.remove_window(&Win(2));
+    l.switch_workspace(WorkspaceTarget::Index(3));
+    assert!(l.compact_workspaces("A"));
+    let m = &l.monitors()[0];
+    assert_eq!(m.active_index(), 1, "still showing the same workspace");
+    assert!(m.workspaces[1].tiles().any(|t| t.window == Win(3)));
+    assert_eq!(m.workspaces.len(), 9);
+    assert!(
+        m.workspaces
+            .iter()
+            .enumerate()
+            .all(|(i, w)| w.id as usize == i + 1)
+    );
+    assert!(!l.compact_workspaces("A"), "nothing left to close");
+}
+
+#[test]
+fn fixed_workspaces_wrap_and_stay() {
+    let mut l = one_monitor();
+    l.switch_workspace(WorkspaceTarget::Prev);
+    assert_eq!(l.monitors()[0].active_index(), 8);
+    assert!(!l.compact_workspaces("A"));
 }

@@ -77,6 +77,7 @@
           buildInputs = buildLibs pkgs;
           postInstall = ''
             install -Dm644 resources/meowm.desktop -t $out/share/wayland-sessions
+            install -Dm644 resources/meowm-settings.desktop -t $out/share/applications
             # Screen sharing through xdg-desktop-portal-wlr (see the module).
             install -Dm644 resources/meowm-portals.conf -t $out/share/xdg-desktop-portal
             install -Dm644 resources/xdg-desktop-portal-wlr.ini $out/share/meowm/xdg-desktop-portal-wlr.ini

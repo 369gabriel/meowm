@@ -34,7 +34,11 @@ pub struct BtDevice {
     /// Headphones, speakers, headsets.
     pub audio: bool,
     pub paired: bool,
+    /// May connect by itself.
+    pub trusted: bool,
     pub connected: bool,
+    /// Like `AA:BB:CC:DD:EE:FF`.
+    pub address: Option<String>,
     /// Connecting, pairing or disconnecting.
     pub busy: bool,
     pub battery: Option<u8>,
@@ -91,6 +95,7 @@ pub enum BtCommand {
     /// Pairs first if needed, and trusts it.
     Connect(String),
     Disconnect(String),
+    Trust(String, bool),
     Forget(String),
     /// The answer to a prompt: `None` rejects, `Some("")` accepts, else
     /// the PIN typed.
@@ -220,7 +225,9 @@ async fn snapshot(conn: &Connection, state: &BtState) -> Option<Bluetooth> {
             name,
             audio: icon.starts_with("audio-"),
             paired,
+            trusted: get(d, "Trusted").unwrap_or(false),
             connected: get(d, "Connected").unwrap_or(false),
+            address: get(d, "Address"),
             busy: busy.contains(path.as_str()),
             battery: ifaces
                 .get("org.bluez.Battery1")
@@ -360,6 +367,11 @@ pub async fn command(conn: &Connection, state: &BtState, c: BtCommand) -> Result
             state.set_busy(&p, false);
             result
         }
+        BtCommand::Trust(p, on) => device(conn, &p)
+            .await?
+            .set_trusted(on)
+            .await
+            .map_err(|e| format!("cannot change trust: {e}")),
         BtCommand::Forget(p) => {
             let a = adapter(conn, parent(&p)).await?;
             a.remove_device(&path(&p)?)

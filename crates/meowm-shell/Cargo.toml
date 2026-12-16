@@ -9,6 +9,7 @@ license.workspace = true
 meowm-config.workspace = true
 meowm-ipc.workspace = true
 meowm-ui = { path = "../meowm-ui" }
+toml_edit.workspace = true
 serde_json.workspace = true
 tracing.workspace = true
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }

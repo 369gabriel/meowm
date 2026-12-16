@@ -165,14 +165,145 @@ fn device_row(look: &Look, d: &BtDevice, key: u64) -> Node<Msg> {
         } else {
             Msg::BtConnect(d.path.clone())
         });
-        // Right click forgets a paired device.
-        b.on_secondary = d.paired.then(|| Msg::BtForget(d.path.clone()));
+        // Right click: its options (forget, trust...).
+        b.on_secondary = Some(Msg::BtMenu(Some(d.path.clone())));
         b.hover = Some(look.hover);
     }
     b.padding = (8.0, 6.0);
     b.radius = look.radius;
     b.align = Align::Start;
     Node::button(b)
+}
+
+/// A device's options, in place of the list.
+fn device_menu(look: &Look, d: &BtDevice, asking: bool) -> Vec<Node<Msg>> {
+    let mut back = Button::new(
+        Node::row(
+            vec![
+                Node::label("‹", look.style(look.dim, true)),
+                Node::column(
+                    vec![
+                        Node::shrinking(d.name.clone(), look.style(look.fg, true)),
+                        Node::shrinking(
+                            match &d.address {
+                                Some(a) => format!("{} · {a}", status(d)),
+                                None => status(d).to_owned(),
+                            },
+                            look.sized(0.88, look.dim, false),
+                        ),
+                    ],
+                    1.0,
+                ),
+            ],
+            8.0,
+        ),
+        300,
+    );
+    back.on_click = Some(Msg::BtMenu(None));
+    back.on_secondary = Some(Msg::BtMenu(None));
+    back.hover = Some(look.hover);
+    back.padding = (8.0, 6.0);
+    back.radius = look.radius;
+    back.align = Align::Start;
+    let mut rows = vec![Node::button(back)];
+
+    if asking {
+        rows.push(Node::shrinking(
+            format!("Forget {}? It will have to pair again.", d.name),
+            look.style(look.fg, false),
+        ));
+        rows.push(Node::row(
+            vec![
+                Node::Fill,
+                button(look, "Cancel", 301, Some(Msg::BtForgetAsk(false)), false),
+                button(
+                    look,
+                    "Forget",
+                    302,
+                    Some(Msg::BtForget(d.path.clone())),
+                    true,
+                ),
+            ],
+            8.0,
+        ));
+        return rows;
+    }
+
+    let entry = |text: &str, icon: Icon, key: u64, msg: Option<Msg>, color| {
+        let mut b = Button::new(
+            Node::row(
+                vec![
+                    Node::icon(icon, 16.0, color),
+                    Node::shrinking(text.to_owned(), look.style(color, false)),
+                ],
+                10.0,
+            ),
+            key,
+        );
+        b.hover = msg.is_some().then_some(look.hover);
+        b.on_click = msg;
+        b.padding = (8.0, 6.0);
+        b.radius = look.radius;
+        b.align = Align::Start;
+        Node::button(b)
+    };
+    let idle = !d.busy;
+    rows.push(if d.connected {
+        entry(
+            "Disconnect",
+            Icon::Bluetooth,
+            303,
+            idle.then(|| Msg::BtDisconnect(d.path.clone())),
+            look.fg,
+        )
+    } else {
+        entry(
+            if d.paired {
+                "Connect"
+            } else {
+                "Pair and connect"
+            },
+            Icon::Bluetooth,
+            303,
+            idle.then(|| Msg::BtConnect(d.path.clone())),
+            look.fg,
+        )
+    });
+    if d.paired {
+        rows.push(Node::row(
+            vec![
+                Node::column(
+                    vec![
+                        Node::label("Trusted", look.style(look.fg, false)),
+                        Node::shrinking(
+                            "Lets it connect by itself",
+                            look.sized(0.88, look.dim, false),
+                        ),
+                    ],
+                    1.0,
+                ),
+                Node::Fill,
+                Node::Toggle(Toggle {
+                    on: d.trusted,
+                    key: 304,
+                    on_click: Msg::BtTrust(d.path.clone(), !d.trusted),
+                    accent: look.accent,
+                    off: look.surface,
+                    knob: look.fg,
+                }),
+            ],
+            10.0,
+        ));
+        rows.push(Node::Separator(look.surface));
+        rows.push(entry(
+            "Forget this device",
+            Icon::Close,
+            305,
+            idle.then_some(Msg::BtForgetAsk(true)),
+            look.danger,
+        ));
+    }
+    rows
 }
 
 /// At most this many devices nobody paired.
@@ -220,7 +351,13 @@ pub fn bluetooth_panel(model: &Model, _config: &Config, look: &Look) -> Node<Msg
         rows.push(Node::Separator(look.surface));
         rows.extend(prompt_view(model, look, p));
     }
-    if bt.powered {
+    if bt.powered
+        && let Some((path, asking)) = &model.bt_menu
+        && let Some(d) = bt.devices.iter().find(|d| &d.path == path)
+    {
+        rows.push(Node::Separator(look.surface));
+        rows.extend(device_menu(look, d, *asking));
+    } else if bt.powered {
         let paired: Vec<&BtDevice> = bt.devices.iter().filter(|d| d.paired).collect();
         let others: Vec<&BtDevice> = bt
             .devices
@@ -265,11 +402,46 @@ mod tests {
             name: name.into(),
             audio: true,
             paired,
+            trusted: paired,
             connected,
+            address: None,
             busy: false,
             battery: None,
             rssi: None,
         }
+    }
+
+    #[test]
+    fn right_click_opens_options_and_forgetting_asks() {
+        let config = Config::default();
+        let look = Look::new(&config);
+        let buds = "/org/bluez/hci0/buds".to_owned();
+        let mut model = Model {
+            bluetooth: Some(Bluetooth {
+                adapter: Some("/org/bluez/hci0".into()),
+                powered: true,
+                discovering: false,
+                devices: vec![dev("buds", true, true)],
+            }),
+            ..Model::default()
+        };
+        // The row's right click opens the menu, not forget.
+        let row = device_row(&look, &model.bluetooth.as_ref().unwrap().devices[0], 1);
+        let Node::Button(b) = row else { panic!() };
+        assert_eq!(b.on_secondary, Some(Msg::BtMenu(Some(buds.clone()))));
+
+        model.bt_menu = Some((buds.clone(), false));
+        let b = buttons(&bluetooth_panel(&model, &config, &look));
+        assert!(b.contains(&("Forget this device".into(), Some(Msg::BtForgetAsk(true)))));
+        assert!(b.contains(&("Disconnect".into(), Some(Msg::BtDisconnect(buds.clone())))));
+        assert!(
+            !b.iter()
+                .any(|(_, m)| *m == Some(Msg::BtForget(buds.clone())))
+        );
+
+        model.bt_menu = Some((buds.clone(), true));
+        let b = buttons(&bluetooth_panel(&model, &config, &look));
+        assert!(b.contains(&("Forget".into(), Some(Msg::BtForget(buds)))));
     }
 
     #[test]

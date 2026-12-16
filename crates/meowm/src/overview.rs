@@ -98,7 +98,11 @@ impl Meow {
             .rposition(|ws| ws.tiles().next().is_some())
             .unwrap_or(0)
             .max(mon.active_index());
-        let shown = (last_used + 2).min(mon.workspaces.len());
+        let shown = if self.config.layout.dynamic_workspaces {
+            mon.reachable(true)
+        } else {
+            (last_used + 2).min(mon.workspaces.len())
+        };
 
         let size: Size<f64, Logical> = geo.size.upscale(zoom);
         // Fit within the space panels leave (the bar stays usable).

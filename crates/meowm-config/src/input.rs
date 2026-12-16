@@ -48,10 +48,17 @@ impl Input {
             DeviceKind::Tablet => &self.tablet,
             DeviceKind::Touch => &self.touch,
         };
-        match self.device.get(name) {
+        let mut s = match self.device.get(name) {
             Some(own) => own.clone().or(base),
             None => base.clone(),
+        };
+        // Unlike libinput, touchpads tap to click and scroll naturally
+        // unless told otherwise.
+        if kind == DeviceKind::Touchpad {
+            s.tap.get_or_insert(true);
+            s.natural_scroll.get_or_insert(true);
         }
+        s
     }
 }
 

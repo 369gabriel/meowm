@@ -91,6 +91,12 @@ Looks and feel:
   Enter to go back (`[overview]`)
 - workspaces stacked vertically (or side by side: `[layout]
   workspace_direction`), for switching and in the overview
+- dynamic workspaces: only the ones in use, plus one empty one after them,
+  can be reached and show in the bar; one emptied between used ones closes
+  and the ones after it move up (`[layout] dynamic_workspaces`, on by
+  default; `workspaces` is then the most there can be)
+- touchpads tap to click and scroll naturally unless set otherwise
+  (`[input.touchpad]`)
 - touchpad: a 3-finger swipe moves between workspaces, following the
   fingers; a quick flick switches, a slow partial drag snaps back, and the
   ends stretch like a rubber band (`[gestures.workspace_swipe]`)
@@ -150,9 +156,19 @@ The shell (`meowm-shell`, configured in `[shell]` of the same file):
   - network: Wi-Fi on and off, networks to join (asking for the password
     in the panel), wired status; NetworkManager's password requests show
     up here too (`[shell.network]`)
-  - Bluetooth: on and off, devices to connect, pair (codes are confirmed
-    in the panel) and forget (right click), with their battery level
-    (`[shell.bluetooth]`)
+  - Bluetooth: on and off, devices to connect and pair (codes are
+    confirmed in the panel), with their battery level; right click a device
+    for its options: connect or disconnect, trust, and forget (after a
+    yes) (`[shell.bluetooth]`)
+- a settings window (`meowm-settings`, the `settings` action, Mod+S, or
+  "Settings" in the launcher): sound (devices, and each app's volume and
+  which output it plays on), power (profile, battery conservation, when to
+  dim, lock, turn the screen off and suspend), network, Bluetooth,
+  keyboard, touchpad and mouse (repeat delay and rate, tap to click,
+  natural scrolling, speeds) and workspaces and windows (dynamic
+  workspaces, direction, layout, gaps, focus follows mouse). Preferences
+  are written into your meowm.toml, keeping its comments, and apply at
+  once
 - a tray for apps' icons (StatusNotifierItem, as Discord, Steam, Telegram
   or nm-applet use): click one, right click for its menu (submenus open in
   place), scroll on it. Icons come from the app, or by name from your icon

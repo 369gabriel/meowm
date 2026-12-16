@@ -9,11 +9,13 @@
 mod access;
 mod bar;
 mod clock;
+mod config_edit;
 mod ipc;
 mod model;
 mod overlay;
 mod panel;
 mod services;
+mod settings;
 mod views;
 
 use std::{
@@ -32,6 +34,7 @@ use smithay_client_toolkit::{
     compositor::{CompositorHandler, CompositorState},
     delegate_compositor, delegate_keyboard, delegate_layer, delegate_output, delegate_pointer,
     delegate_registry, delegate_seat, delegate_shm, delegate_xdg_popup, delegate_xdg_shell,
+    delegate_xdg_window,
     output::{OutputHandler, OutputState},
     reexports::{
         calloop::{
@@ -94,7 +97,10 @@ use crate::{
         notifications::{NotifCommand, Notification, Urgency},
         tray::TrayCommand,
     },
-    views::{Look, launcher_view, panel_view, panel_width, popups_view},
+    settings::SettingsWindow,
+    views::{
+        Look, launcher_view, panel_view, panel_width, popups_view, settings_page, settings_sidebar,
+    },
 };
 
 /// Left mouse button (linux/input-event-codes.h).
@@ -127,6 +133,8 @@ pub struct App {
     popups: Option<Overlay>,
     /// The launcher, while open.
     launcher: Option<Overlay>,
+    /// The settings window, while open.
+    settings: Option<SettingsWindow>,
     /// Fires when the next popup is due to go.
     popup_timer: Option<RegistrationToken>,
     /// The pointer is on the popups: they stay.
@@ -238,6 +246,7 @@ fn run() -> Result<(), String> {
         panel: None,
         popups: None,
         launcher: None,
+        settings: None,
         popup_timer: None,
         popups_hovered: false,
         history: History::load(),
@@ -355,6 +364,9 @@ impl App {
         for o in [&mut self.popups, &mut self.launcher].into_iter().flatten() {
             o.dirty = true;
         }
+        if let Some(s) = &mut self.settings {
+            s.dirty = true;
+        }
     }
 
     fn on_update(&mut self, update: Update) {
@@ -441,6 +453,29 @@ impl App {
             let view = launcher_view(model, config, &look);
             let theme = &config.shell.theme;
             l.draw(qh, text, &view, theme.panel, theme.panel_radius, 4000);
+        }
+        if let Some(s) = &mut self.settings
+            && s.wants_draw()
+        {
+            let look = Look::new(config);
+            let theme = &config.shell.theme;
+            let sidebar = settings_sidebar(model, &look);
+            let page = settings_page(model, config, &look);
+            let side = Color {
+                a: 0xff,
+                ..theme.background
+            };
+            s.draw(
+                qh,
+                text,
+                &sidebar,
+                &page,
+                Color {
+                    a: 0xff,
+                    ..theme.panel
+                },
+                side,
+            );
         }
         self.sync_access();
     }
@@ -701,6 +736,23 @@ impl App {
             self.debug_panel_done = true;
             return;
         };
+        // settings:<page>: the settings window on that page.
+        if let Some(page) = name.strip_prefix("settings:") {
+            if self.bars.first().is_some_and(|b| b.size.is_some()) {
+                self.debug_panel_done = true;
+                use model::SettingsPage as P;
+                self.model.settings_page = match page {
+                    "power" => P::Power,
+                    "network" => P::Network,
+                    "bluetooth" => P::Bluetooth,
+                    "input" => P::Input,
+                    "workspaces" => P::Workspaces,
+                    _ => P::Sound,
+                };
+                self.open_settings();
+            }
+            return;
+        }
         if name == "launcher" {
             if self.bars.first().is_some_and(|b| b.size.is_some()) && !self.model.apps.is_empty() {
                 self.debug_panel_done = true;
@@ -774,6 +826,7 @@ impl App {
 
     fn close_panel(&mut self) {
         self.panel = None;
+        self.model.bt_menu = None;
         if self.model.tray_menu.take().is_some() {
             self.services.send(Command::Tray(TrayCommand::CloseMenu));
         }
@@ -845,6 +898,36 @@ impl App {
             ShellAction::PowerMenu => self.toggle_panel(PanelKind::Power),
             ShellAction::DoNotDisturb => self.run(Msg::DoNotDisturb(!self.model.do_not_disturb)),
             ShellAction::DismissNotifications => self.dismiss_popups(),
+            ShellAction::Settings => self.open_settings(),
+        }
+    }
+
+    /// Opens the settings window (if it isn't open already).
+    fn open_settings(&mut self) {
+        if self.settings.is_some() {
+            return;
+        }
+        let scale = self.focused_output().map_or(1, |(_, s, _)| s);
+        self.settings = SettingsWindow::new(
+            &self.qh,
+            &self.compositor,
+            &self.xdg,
+            &self.shm,
+            self.viewporter.as_ref(),
+            self.fractional.as_ref(),
+            scale,
+        );
+    }
+
+    /// Writes a setting into the config, and reads it back at once (meowm
+    /// reloads it too, when it notices).
+    fn set_config(&mut self, keys: &[&str], setting: &config_edit::Setting) {
+        match config_edit::set(&self.config_path, keys, setting) {
+            Ok(()) => {
+                info!("{} set to {setting:?}", keys.join("."));
+                self.reload_config();
+            }
+            Err(err) => warn!("cannot change {}: {err}", keys.join(".")),
         }
     }
 
@@ -1655,7 +1738,54 @@ impl App {
             Msg::BtDisconnect(p) => {
                 return self.services.send(Command::Bt(BtCommand::Disconnect(p)));
             }
-            Msg::BtForget(p) => return self.services.send(Command::Bt(BtCommand::Forget(p))),
+            Msg::SettingsPage(page) => {
+                self.model.settings_page = page;
+                if let Some(s) = &mut self.settings {
+                    s.reset_scroll();
+                }
+                // Looking for devices while the page shows them.
+                if page == model::SettingsPage::Bluetooth
+                    && self.model.bluetooth.as_ref().is_some_and(|b| b.powered)
+                {
+                    self.services.send(Command::Bt(BtCommand::Scan(true)));
+                }
+                self.mark_dirty();
+                return;
+            }
+            Msg::SetConfig(keys, setting) => {
+                self.set_config(keys, &setting);
+                return;
+            }
+            Msg::BtMenu(path) => {
+                self.model.bt_menu = path.map(|p| (p, false));
+                self.mark_dirty();
+                return;
+            }
+            Msg::BtForgetAsk(ask) => {
+                if let Some((_, asking)) = &mut self.model.bt_menu {
+                    *asking = ask;
+                }
+                self.mark_dirty();
+                return;
+            }
+            Msg::BtTrust(p, on) => {
+                // Shown at once; BlueZ's change confirms it.
+                if let Some(d) = self
+                    .model
+                    .bluetooth
+                    .as_mut()
+                    .and_then(|b| b.devices.iter_mut().find(|d| d.path == p))
+                {
+                    d.trusted = on;
+                }
+                self.mark_dirty();
+                return self.services.send(Command::Bt(BtCommand::Trust(p, on)));
+            }
+            Msg::BtForget(p) => {
+                self.model.bt_menu = None;
+                self.mark_dirty();
+                return self.services.send(Command::Bt(BtCommand::Forget(p)));
+            }
         };
         self.send(actions);
     }
@@ -1691,7 +1821,7 @@ impl App {
         if self.model.launcher.is_some() {
             return self.launcher_key(event);
         }
-        if self.panel.is_none() {
+        if self.panel.is_none() && self.settings.is_none() {
             return;
         }
         if self.model.prompt.is_some()
@@ -1779,6 +1909,13 @@ impl CompositorHandler for App {
             o.scale120 = factor.max(1) as u32 * 120;
             o.dirty = true;
         }
+        if let Some(s) = &mut self.settings
+            && s.window.wl_surface() == surface
+            && !fractional
+        {
+            s.scale120 = factor.max(1) as u32 * 120;
+            s.dirty = true;
+        }
     }
 
     fn transform_changed(
@@ -1807,6 +1944,11 @@ impl CompositorHandler for App {
             && p.popup.wl_surface() == surface
         {
             p.frame_pending = false;
+        }
+        if let Some(s) = &mut self.settings
+            && s.window.wl_surface() == surface
+        {
+            s.frame_pending = false;
         }
     }
 
@@ -1985,6 +2127,12 @@ impl PointerHandler for App {
             if self.is_panel(&event.surface) {
                 self.panel_pointer(event);
             } else if self
+                .settings
+                .as_ref()
+                .is_some_and(|s| s.window.wl_surface() == &event.surface)
+            {
+                self.settings_pointer(event);
+            } else if self
                 .popups
                 .as_ref()
                 .is_some_and(|p| p.layer.wl_surface() == &event.surface)
@@ -2147,6 +2295,63 @@ impl App {
         }
     }
 
+    fn settings_pointer(&mut self, event: &PointerEvent) {
+        let Some(win) = &mut self.settings else {
+            return;
+        };
+        let scale = f64::from(win.scale());
+        let (x, y) = (
+            (event.position.0 * scale) as f32,
+            (event.position.1 * scale) as f32,
+        );
+        let mut msgs = Vec::new();
+        match event.kind {
+            PointerEventKind::Enter { .. } | PointerEventKind::Motion { .. } => {
+                if let Some(key) = win.dragging {
+                    msgs.extend(win.scene.region(key).and_then(|r| r.drag(x)));
+                }
+                let h = win.scene.region_at(x, y).map(|r| r.key);
+                if h != win.hovered {
+                    win.hovered = h;
+                    win.dirty = true;
+                }
+            }
+            PointerEventKind::Leave { .. } => {
+                if win.hovered.take().is_some() {
+                    win.dirty = true;
+                }
+            }
+            PointerEventKind::Press { button, .. } => {
+                if let Some(r) = win.scene.region_at(x, y) {
+                    match button {
+                        BTN_LEFT if r.on_drag.is_some() => {
+                            win.dragging = Some(r.key);
+                            msgs.extend(r.drag(x));
+                        }
+                        BTN_LEFT => msgs.extend(r.on_click.clone()),
+                        BTN_RIGHT => msgs.extend(r.on_secondary.clone()),
+                        _ => {}
+                    }
+                }
+            }
+            PointerEventKind::Release { .. } => win.dragging = None,
+            PointerEventKind::Axis { ref vertical, .. } => {
+                // Over the page: it scrolls (the page list doesn't).
+                if event.position.0 as f32 >= settings::SIDEBAR {
+                    let dy = if vertical.absolute != 0.0 {
+                        vertical.absolute
+                    } else {
+                        f64::from(vertical.discrete) * 48.0
+                    };
+                    win.scroll_by(dy as f32);
+                }
+            }
+        }
+        for msg in msgs {
+            self.run(msg);
+        }
+    }
+
     fn panel_pointer(&mut self, event: &PointerEvent) {
         let Some(panel) = &mut self.panel else {
             return;
@@ -2277,16 +2482,26 @@ impl KeyboardHandler for App {
 
 /// The shell has no windows; xdg-shell's dispatch wants this anyway.
 impl WindowHandler for App {
-    fn request_close(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &Window) {}
+    fn request_close(&mut self, _: &Connection, _: &QueueHandle<Self>, window: &Window) {
+        if self.settings.as_ref().is_some_and(|s| &s.window == window) {
+            self.settings = None;
+        }
+    }
 
     fn configure(
         &mut self,
         _: &Connection,
         _: &QueueHandle<Self>,
-        _: &Window,
-        _: WindowConfigure,
+        window: &Window,
+        configure: WindowConfigure,
         _: u32,
     ) {
+        if let Some(s) = &mut self.settings
+            && &s.window == window
+        {
+            s.configure(&configure);
+            self.draw();
+        }
     }
 }
 
@@ -2387,6 +2602,13 @@ impl Dispatch<WpFractionalScaleV1, wl_surface::WlSurface> for App {
                 o.scale120 = scale;
                 o.dirty = true;
             }
+            if let Some(s) = &mut app.settings
+                && s.window.wl_surface() == surface
+                && s.scale120 != scale
+            {
+                s.scale120 = scale;
+                s.dirty = true;
+            }
         }
     }
 }
@@ -2398,6 +2620,7 @@ delegate_seat!(App);
 delegate_pointer!(App);
 delegate_keyboard!(App);
 delegate_xdg_shell!(App);
+delegate_xdg_window!(App);
 delegate_xdg_popup!(App);
 delegate_layer!(App);
 delegate_registry!(App);

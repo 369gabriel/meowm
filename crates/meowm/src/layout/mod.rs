@@ -37,6 +37,9 @@ pub struct Options {
     pub gap_outer: i32,
     pub smart_gaps: bool,
     pub workspaces: u8,
+    /// Only workspaces in use, and one empty one after them, can be
+    /// reached; empty ones in between close.
+    pub dynamic: bool,
     /// Scrolling layout: a new column's share of the width.
     pub column_width: f64,
     /// Scrolling layout: keep the focused column in the middle.
@@ -58,6 +61,7 @@ impl Options {
             gap_outer: i32::from(c.gaps.outer),
             smart_gaps: c.smart_gaps,
             workspaces: c.workspaces.max(1),
+            dynamic: c.dynamic_workspaces,
             column_width: c.scrolling.column_width,
             center_focused: c.scrolling.center_focused,
             pins: config
@@ -133,10 +137,34 @@ impl<W: LayoutElement> Monitor<W> {
         &mut self.workspaces[self.active]
     }
 
-    fn resolve(&self, target: WorkspaceTarget) -> Option<usize> {
+    /// How many workspaces can be reached: all of them, or with dynamic
+    /// workspaces those up to the last in use (or the shown one) and one
+    /// empty one after.
+    pub fn reachable(&self, dynamic: bool) -> usize {
         let n = self.workspaces.len();
+        if !dynamic {
+            return n;
+        }
+        // Past the last used one (an empty spare counts once, even shown).
+        let spare = self
+            .workspaces
+            .iter()
+            .rposition(|ws| ws.tiles().next().is_some())
+            .map_or(1, |last| last + 2);
+        spare.max(self.active + 1).min(n)
+    }
+
+    fn resolve(&self, target: WorkspaceTarget, dynamic: bool) -> Option<usize> {
+        let n = self.reachable(dynamic);
         match target {
+            // Past the reachable ones: the empty one after them.
+            WorkspaceTarget::Index(id) if dynamic => {
+                usize::from(id).checked_sub(1).map(|i| i.min(n - 1))
+            }
             WorkspaceTarget::Index(id) => usize::from(id).checked_sub(1).filter(|i| *i < n),
+            // Dynamic workspaces have ends: no wrapping round.
+            WorkspaceTarget::Next if dynamic => Some((self.active + 1).min(n - 1)),
+            WorkspaceTarget::Prev if dynamic => Some(self.active.saturating_sub(1)),
             WorkspaceTarget::Next => Some((self.active + 1) % n),
             WorkspaceTarget::Prev => Some((self.active + n - 1) % n),
             WorkspaceTarget::Last => Some(self.previous.min(n - 1)),
@@ -693,8 +721,9 @@ impl<W: LayoutElement> Layout<W> {
         {
             self.active = m;
         }
+        let dynamic = self.opts.dynamic;
         if let Some(mon) = self.active_monitor_mut()
-            && let Some(idx) = mon.resolve(target)
+            && let Some(idx) = mon.resolve(target, dynamic)
         {
             mon.switch_to(idx);
         }
@@ -714,7 +743,7 @@ impl<W: LayoutElement> Layout<W> {
             return;
         };
         let Some(idx) = self.monitors[dst]
-            .resolve(target)
+            .resolve(target, self.opts.dynamic)
             .filter(|i| dst != src || *i != mon.active)
         else {
             return;
@@ -727,6 +756,50 @@ impl<W: LayoutElement> Layout<W> {
         // The window follows its workspace's monitor, but focus stays here.
         self.monitors[dst].workspaces[idx].add(tile, false, true);
         self.arrange();
+    }
+
+    /// With dynamic workspaces: closes the empty workspaces on `monitor`
+    /// that sit before one in use (but not the shown one), moving the
+    /// later ones up. Returns whether any closed.
+    pub fn compact_workspaces(&mut self, monitor: &str) -> bool {
+        if !self.opts.dynamic {
+            return false;
+        }
+        let (opts, global) = (self.opts.clone(), self.global_kind);
+        let Some(mon) = self.monitors.iter_mut().find(|m| m.name == monitor) else {
+            return false;
+        };
+        let used = |ws: &Workspace<W>| ws.tiles().next().is_some();
+        let Some(last) = mon.workspaces.iter().rposition(used) else {
+            return false;
+        };
+        let mut changed = false;
+        let mut i = 0;
+        while i < last.min(mon.workspaces.len()) {
+            let ws = &mon.workspaces[i];
+            if i == mon.active || used(ws) || !mon.workspaces[i + 1..].iter().any(used) {
+                i += 1;
+                continue;
+            }
+            mon.workspaces.remove(i);
+            let mut fresh = Workspace::new(0, &opts);
+            fresh.kind = global.or(mon.kind_override).unwrap_or(opts.default_kind);
+            mon.workspaces.push(fresh);
+            if mon.active > i {
+                mon.active -= 1;
+            }
+            if mon.previous > i {
+                mon.previous -= 1;
+            }
+            changed = true;
+        }
+        if changed {
+            for (i, ws) in mon.workspaces.iter_mut().enumerate() {
+                ws.id = i as u8 + 1;
+            }
+            self.arrange();
+        }
+        changed
     }
 
     pub fn toggle_floating(&mut self) {

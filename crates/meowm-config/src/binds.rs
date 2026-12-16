@@ -404,6 +404,7 @@ pub fn default_bind_pairs() -> Vec<(String, String)> {
         ("Mod+Shift+N", "dismiss-notifications"),
         ("Mod+Ctrl+N", "do-not-disturb"),
         ("Mod+Ctrl+R", "power-menu"),
+        ("Mod+S", "settings"),
         ("XF86AudioRaiseVolume", "volume +5"),
         ("XF86AudioLowerVolume", "volume -5"),
         ("XF86AudioMute", "mute"),

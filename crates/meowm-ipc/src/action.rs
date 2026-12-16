@@ -488,6 +488,8 @@ pub enum ShellAction {
     DoNotDisturb,
     /// Close the notification popups (they stay in the center).
     DismissNotifications,
+    /// Open (or bring back) the settings window.
+    Settings,
 }
 
 impl ShellAction {
@@ -498,15 +500,17 @@ impl ShellAction {
             Self::PowerMenu => "power-menu",
             Self::DoNotDisturb => "do-not-disturb",
             Self::DismissNotifications => "dismiss-notifications",
+            Self::Settings => "settings",
         }
     }
 
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::Launcher,
         Self::Notifications,
         Self::PowerMenu,
         Self::DoNotDisturb,
         Self::DismissNotifications,
+        Self::Settings,
     ];
 }
 
@@ -968,6 +972,7 @@ mod tests {
             "power-menu",
             "do-not-disturb",
             "dismiss-notifications",
+            "settings",
             "brightness +10",
             "brightness 30",
             "lock",

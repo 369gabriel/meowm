@@ -57,7 +57,7 @@ pub(super) fn audio_module(model: &Model, shell: &Shell, look: &Look, key: u64) 
 const PAD: f32 = 14.0;
 
 /// [mute button] [slider] [42%]
-fn volume_row(
+pub(super) fn volume_row(
     look: &Look,
     key: u64,
     icon: Icon,
@@ -96,7 +96,7 @@ fn volume_row(
 }
 
 /// Rows to pick the default device from, when there is a choice.
-fn device_list(
+pub(super) fn device_list(
     look: &Look,
     key: u64,
     devices: &[Device],
@@ -137,7 +137,7 @@ fn device_list(
         .collect()
 }
 
-fn heading(look: &Look, text: &str) -> Node<Msg> {
+pub(super) fn heading(look: &Look, text: &str) -> Node<Msg> {
     Node::label(text, look.sized(0.92, look.dim, true))
 }
 
@@ -245,6 +245,7 @@ mod tests {
 
     fn device(name: &str) -> Device {
         Device {
+            index: 0,
             name: name.into(),
             description: format!("{name} speakers"),
             volume: 0.5,

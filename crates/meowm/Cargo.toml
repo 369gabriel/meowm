@@ -1,5 +1,6 @@
 [package]
 name = "meowm"
+default-run = "meowm"
 description = "A fast, minimal, dynamic-tiling Wayland compositor"
 version.workspace = true
 edition.workspace = true

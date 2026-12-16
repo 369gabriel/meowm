@@ -437,7 +437,7 @@ impl State {
             .unwrap_or(pos)
     }
 
-    fn pointer_moved(&mut self, pos: Point<f64, Logical>, time: u32) {
+    pub fn pointer_moved(&mut self, pos: Point<f64, Logical>, time: u32) {
         let pointer = self.meow.seat.get_pointer().expect("seat has a pointer");
         let under = if self.meow.region_picker.is_some() {
             self.region_picker_motion(pos);

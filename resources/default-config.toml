@@ -18,8 +18,14 @@ mod_key = "super"
 # keeps Super for itself.
 mod_key_nested = "alt"
 
-# Focus the window under the pointer as the pointer moves.
-focus_follows_mouse = false
+# Focus the window under the pointer as the pointer moves; moving onto
+# another monitor focuses that monitor.
+focus_follows_mouse = true
+
+# When a binding focuses another monitor (focus-monitor, move-to-monitor...),
+# the pointer jumps to it, so the next nudge of the mouse doesn't focus the
+# old monitor again.
+warp_pointer = true
 
 # Mod+dragging a tiled window. "swap": it stays tiled; left-drag trades places
 # with the window under the pointer (also across monitors), right-drag moves

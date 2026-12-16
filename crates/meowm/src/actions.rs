@@ -11,6 +11,7 @@ impl State {
         // A binding means the user is back to managing windows: a panel
         // they clicked into gives the keyboard back.
         self.meow.layer_focus = None;
+        let monitor_before = self.meow.layout.active_monitor().map(|m| m.name.clone());
         let layout = &mut self.meow.layout;
         match action {
             Action::None => return,
@@ -100,5 +101,32 @@ impl State {
             }
         }
         self.layout_changed();
+        self.warp_to_active_monitor(monitor_before);
+    }
+
+    /// After a binding focused another monitor, puts the pointer on it: on
+    /// the focused window's center, or the monitor's.
+    fn warp_to_active_monitor(&mut self, before: Option<String>) {
+        if !self.meow.config.general.warp_pointer {
+            return;
+        }
+        let Some(mon) = self.meow.layout.active_monitor() else {
+            return;
+        };
+        if before.as_deref() == Some(mon.name.as_str()) {
+            return;
+        }
+        let pointer = self.meow.seat.get_pointer().expect("seat has a pointer");
+        if pointer.is_grabbed() || mon.geometry.to_f64().contains(pointer.current_location()) {
+            return;
+        }
+        let ws = mon.active_workspace();
+        let area = ws
+            .focused()
+            .and_then(|w| ws.tiles().find(|t| &t.window == w))
+            .map_or(mon.geometry, |t| t.geometry);
+        let center = area.to_f64().loc + area.size.to_f64().downscale(2.0).to_point();
+        let time = self.meow.start_time.elapsed().as_millis() as u32;
+        self.pointer_moved(center, time);
     }
 }

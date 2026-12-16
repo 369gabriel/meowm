@@ -607,19 +607,27 @@ impl Meow {
     /// The visible window under `pos` (its surfaces or its tile).
     pub fn window_under(&self, pos: Point<f64, Logical>) -> Option<Window> {
         let mon = self.layout.monitor_at(pos)?;
-        mon.active_workspace()
-            .visible()
-            .into_iter()
-            .rev()
-            .find_map(|tile| {
-                let loc = self.window_render_loc(tile);
-                let hit = tile.geometry.to_f64().contains(pos)
-                    || tile
-                        .window
-                        .surface_under(pos - loc.to_f64(), WindowSurfaceType::ALL)
-                        .is_some();
-                hit.then(|| tile.window.clone())
-            })
+        let visible = mon.active_workspace().visible();
+        // Popups (menus) are drawn above every window: a menu hanging over
+        // a neighbor belongs to its own window.
+        let popup_owner = visible.iter().rev().find(|tile| {
+            let loc = self.window_render_loc(tile);
+            tile.window
+                .surface_under(pos - loc.to_f64(), WindowSurfaceType::POPUP)
+                .is_some()
+        });
+        if let Some(tile) = popup_owner {
+            return Some(tile.window.clone());
+        }
+        visible.into_iter().rev().find_map(|tile| {
+            let loc = self.window_render_loc(tile);
+            let hit = tile.geometry.to_f64().contains(pos)
+                || tile
+                    .window
+                    .surface_under(pos - loc.to_f64(), WindowSurfaceType::ALL)
+                    .is_some();
+            hit.then(|| tile.window.clone())
+        })
     }
 
     /// The windows shown on `output` right now.

@@ -19,6 +19,9 @@ Windows and layout:
   `drag_tiled = "float"` to float tiles when dragged instead
 - fullscreen
 - workspaces 1–9 per monitor
+- focus follows the mouse, across monitors too; when a binding focuses
+  another monitor the pointer jumps there (`general.focus_follows_mouse`,
+  `general.warp_pointer`)
 - keybindings and window rules
 - a TOML config that reloads when you save it
 - autostart

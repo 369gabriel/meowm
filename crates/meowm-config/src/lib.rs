@@ -153,8 +153,12 @@ pub struct General {
     /// What `Mod` means when meowm runs as a window inside another compositor
     /// (which usually keeps Super for itself).
     pub mod_key_nested: ModKey,
-    /// Focus the window under the pointer when the pointer moves.
+    /// Focus the window (or monitor) under the pointer when the pointer
+    /// moves.
     pub focus_follows_mouse: bool,
+    /// When a binding focuses another monitor, move the pointer there (to
+    /// the focused window's center), so it doesn't stay behind.
+    pub warp_pointer: bool,
     /// What Mod+dragging a tiled window does.
     pub drag_tiled: DragTiled,
     /// Ask clients to draw no decorations of their own.
@@ -172,7 +176,8 @@ impl Default for General {
             terminal: "kitty".into(),
             mod_key: ModKey::Super,
             mod_key_nested: ModKey::Alt,
-            focus_follows_mouse: false,
+            focus_follows_mouse: true,
+            warp_pointer: true,
             drag_tiled: DragTiled::Swap,
             prefer_no_csd: true,
             default_binds: true,

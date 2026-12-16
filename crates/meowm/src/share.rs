@@ -19,22 +19,19 @@ use smithay::{
     backend::{
         allocator::Fourcc,
         renderer::{
-            element::{
-                Id, Kind,
-                memory::{MemoryRenderBuffer, MemoryRenderBufferRenderElement},
-                solid::SolidColorRenderElement,
-            },
+            element::{Id, Kind, solid::SolidColorRenderElement},
             utils::CommitCounter,
         },
     },
     input::pointer::{CursorIcon, CursorImageStatus},
     output::Output,
     reexports::wayland_server::protocol::wl_surface::WlSurface,
-    utils::{Logical, Point, Scale, Size, Transform},
+    utils::{Logical, Point, Scale, Size},
 };
 use tiny_skia::{FillRule, Paint, Pixmap, Transform as SkTransform};
 use tracing::info;
 
+use crate::picture::Picture;
 use crate::{
     layout::Rect,
     render::MeowElement,
@@ -50,7 +47,7 @@ pub struct SharePicker {
 }
 
 struct Overlay {
-    label: MemoryRenderBuffer,
+    label: Picture,
     /// Logical.
     size: Size<i32, Logical>,
     /// The dimming rectangle, then the outline's 4 sides.
@@ -251,13 +248,11 @@ impl Meow {
             (size.w - overlay.size.w) / 2,
             (size.h - overlay.size.h) / 2,
         ));
-        if let Ok(elem) = MemoryRenderBufferRenderElement::from_buffer(
+        if let Ok(elem) = overlay.label.element(
             renderer,
             label_at.to_f64().to_physical(fractional),
-            &overlay.label,
             None,
-            None,
-            Some(overlay.size),
+            overlay.size,
             Kind::Unspecified,
         ) {
             out.push(MeowElement::Memory(elem));
@@ -314,7 +309,7 @@ fn draw_label(
     title: &str,
     what: &str,
     hint: &str,
-) -> Option<(MemoryRenderBuffer, Size<i32, Logical>)> {
+) -> Option<(Picture, Size<i32, Logical>)> {
     let title_style = TextStyle {
         size: font_size * 1.4,
         bold: true,
@@ -361,13 +356,6 @@ fn draw_label(
         text.draw(&mut pix, t, *style, scale, x * scale, y * scale, clip);
         y += lh + gap;
     }
-    let buffer = MemoryRenderBuffer::from_slice(
-        pix.data(),
-        Fourcc::Abgr8888,
-        (pw as i32, ph as i32),
-        1,
-        Transform::Normal,
-        None,
-    );
+    let buffer = Picture::new(pix.data(), Fourcc::Abgr8888, (pw as i32, ph as i32));
     Some((buffer, Size::from((w as i32, h as i32))))
 }

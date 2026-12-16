@@ -69,6 +69,9 @@ enum BusRequest {
     /// Show a config error as a notification (summary, body), replacing the
     /// last one; `None`: the config is fine again, close it.
     ConfigProblem(Option<(String, String)>),
+    /// Says where a screenshot went (summary, body, the file to preview),
+    /// replacing the last such note.
+    ScreenshotNote(String, String, Option<std::path::PathBuf>),
 }
 
 pub struct Services {
@@ -137,6 +140,16 @@ impl Services {
             ("The config has errors".to_owned(), body)
         });
         let _ = self.bus.send(BusRequest::ConfigProblem(problem));
+    }
+    pub fn screenshot_note(
+        &self,
+        summary: String,
+        body: String,
+        image: Option<std::path::PathBuf>,
+    ) {
+        let _ = self
+            .bus
+            .send(BusRequest::ScreenshotNote(summary, body, image));
     }
 }
 
@@ -376,6 +389,8 @@ struct Bus {
     note: Option<u32>,
     /// One waiting for a notification daemon, and tries left.
     pending_note: Option<((String, String), u32)>,
+    /// The last screenshot notification shown.
+    shot_note: Option<u32>,
 }
 
 const LOGIN1: &str = "org.freedesktop.login1";
@@ -593,6 +608,36 @@ impl Bus {
                 self.retry_note();
                 Ok(())
             }
+            BusRequest::ScreenshotNote(summary, body, image) => {
+                let replaces = self.shot_note.unwrap_or(0);
+                let image = image.map(|p| p.display().to_string());
+                self.notifications().and_then(|p| {
+                    let mut hints: std::collections::HashMap<&str, zbus::zvariant::Value> =
+                        [("urgency", zbus::zvariant::Value::U8(1))].into();
+                    if let Some(path) = &image {
+                        hints.insert("image-path", zbus::zvariant::Value::from(path.as_str()));
+                    }
+                    let actions: Vec<&str> = Vec::new();
+                    let id = p
+                        .call_with_flags::<_, _, u32>(
+                            "Notify",
+                            zbus::proxy::MethodFlags::NoAutoStart.into(),
+                            &(
+                                "meowm",
+                                replaces,
+                                "camera-photo",
+                                summary.as_str(),
+                                body.as_str(),
+                                actions,
+                                hints,
+                                4000i32,
+                            ),
+                        )
+                        .map_err(|e| e.to_string())?;
+                    self.shot_note = id.or(self.shot_note);
+                    Ok(())
+                })
+            }
             BusRequest::ConfigProblem(None) => {
                 self.pending_note = None;
                 match self.note.take() {
@@ -652,6 +697,7 @@ fn bus_thread(
         listening: false,
         note: None,
         pending_note: None,
+        shot_note: None,
     };
     loop {
         let req = if bus.pending_note.is_some() {

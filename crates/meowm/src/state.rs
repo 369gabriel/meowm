@@ -129,6 +129,14 @@ pub struct Meow {
     pub output_overrides: HashMap<String, meowm_config::OutputSettings>,
     /// Per monitor: which workspace it shows, animated (see `animations`).
     pub workspace_view: HashMap<String, crate::anim::Anim>,
+    /// The overview: asked for, and how far it has zoomed out (0–1).
+    pub overview_open: bool,
+    pub overview: crate::anim::Anim,
+    /// Touchpad scrolling in the overview not yet worth a workspace.
+    pub overview_scroll: f64,
+    /// The overview's backdrop and workspace backgrounds, per monitor, so
+    /// they keep their ids frame after frame.
+    pub overview_deco: std::cell::RefCell<HashMap<String, crate::render::OverviewDeco>>,
     /// Set while a window follows the pointer: the layout jumps instead of
     /// animating.
     pub snap_layout: bool,
@@ -327,6 +335,10 @@ impl Meow {
             output_management: crate::output_management::OutputManagementState::new(&dh),
             output_overrides: HashMap::new(),
             workspace_view: HashMap::new(),
+            overview_open: false,
+            overview: crate::overview::closed(),
+            overview_scroll: 0.0,
+            overview_deco: Default::default(),
             snap_layout: false,
             closing: Default::default(),
             wallpapers: crate::wallpaper::Wallpapers::new(&loop_handle),
@@ -609,6 +621,9 @@ impl Meow {
             return Some((lock.wl_surface().clone(), origin));
         }
         let layer = |layers: &[Layer]| self.layer_at(pos, layers).map(|(_, s, loc)| (s, loc));
+        if self.overview_shown() {
+            return layer(self.upper_layers(output));
+        }
         layer(self.upper_layers(output))
             .or_else(|| {
                 mon.active_workspace()
@@ -627,6 +642,9 @@ impl Meow {
 
     /// The visible window under `pos` (its surfaces or its tile).
     pub fn window_under(&self, pos: Point<f64, Logical>) -> Option<Window> {
+        if self.overview_shown() {
+            return None;
+        }
         let mon = self.layout.monitor_at(pos)?;
         let visible = mon.active_workspace().visible();
         // Popups (menus) are drawn above every window: a menu hanging over

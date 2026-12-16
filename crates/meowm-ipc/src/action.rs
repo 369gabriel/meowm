@@ -270,6 +270,8 @@ pub enum ScreenshotTarget {
     Window,
     /// The focused monitor.
     Output,
+    /// Every monitor, side by side as they are arranged.
+    All,
 }
 
 impl FromStr for ScreenshotTarget {
@@ -280,8 +282,9 @@ impl FromStr for ScreenshotTarget {
             "region" => Ok(Self::Region),
             "window" => Ok(Self::Window),
             "output" => Ok(Self::Output),
+            "all" => Ok(Self::All),
             _ => Err(ParseActionError::new(format!(
-                "unknown screenshot target `{s}`: use region, window or output"
+                "unknown screenshot target `{s}`: use region, window, output or all"
             ))),
         }
     }
@@ -293,6 +296,86 @@ impl fmt::Display for ScreenshotTarget {
             Self::Region => "region",
             Self::Window => "window",
             Self::Output => "output",
+            Self::All => "all",
+        })
+    }
+}
+
+/// Where a screenshot goes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ScreenshotDest {
+    /// The clipboard only.
+    Copy,
+    /// A file only.
+    Save,
+    /// Both.
+    Both,
+}
+
+impl ScreenshotDest {
+    pub const fn copy(self) -> bool {
+        matches!(self, Self::Copy | Self::Both)
+    }
+
+    pub const fn save(self) -> bool {
+        matches!(self, Self::Save | Self::Both)
+    }
+}
+
+impl FromStr for ScreenshotDest {
+    type Err = ParseActionError;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s {
+            "copy" => Ok(Self::Copy),
+            "save" => Ok(Self::Save),
+            "both" => Ok(Self::Both),
+            _ => Err(ParseActionError::new(format!(
+                "unknown screenshot destination `{s}`: use copy, save or both"
+            ))),
+        }
+    }
+}
+
+impl fmt::Display for ScreenshotDest {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Copy => "copy",
+            Self::Save => "save",
+            Self::Both => "both",
+        })
+    }
+}
+
+/// What an `overview` action does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum OverviewTarget {
+    Toggle,
+    Open,
+    Close,
+}
+
+impl FromStr for OverviewTarget {
+    type Err = ParseActionError;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s {
+            "toggle" => Ok(Self::Toggle),
+            "open" => Ok(Self::Open),
+            "close" => Ok(Self::Close),
+            _ => Err(ParseActionError::new(format!(
+                "unknown overview action `{s}`: use toggle, open or close"
+            ))),
+        }
+    }
+}
+
+impl fmt::Display for OverviewTarget {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Toggle => "toggle",
+            Self::Open => "open",
+            Self::Close => "close",
         })
     }
 }
@@ -459,11 +542,16 @@ pub enum Action {
     MasterCount(Adjust<i32>),
     /// The focused column's share of the width, in the scrolling layout.
     ColumnWidth(Adjust<f64>),
+    /// Zoom out to every workspace of each monitor, and back.
+    Overview(OverviewTarget),
     FocusMonitor(MonitorTarget),
     MoveToMonitor(Direction),
     MoveWorkspaceToMonitor(Direction),
-    /// Save a screenshot and copy it to the clipboard.
-    Screenshot(ScreenshotTarget),
+    /// Take a screenshot: `screenshot region` (pick, then choose where it
+    /// goes), or `screenshot output copy` (straight to the clipboard).
+    /// Without a destination: `[screenshot]`'s save and copy (the region
+    /// picker asks).
+    Screenshot(ScreenshotTarget, Option<ScreenshotDest>),
     /// Speaker volume in percent: `volume +5`, `volume -5`, `volume 50`.
     Volume(Adjust<i32>),
     /// Mute or unmute the speakers.
@@ -506,10 +594,11 @@ impl Action {
             Self::MasterRatio(_) => "master-ratio",
             Self::MasterCount(_) => "master-count",
             Self::ColumnWidth(_) => "column-width",
+            Self::Overview(_) => "overview",
             Self::FocusMonitor(_) => "focus-monitor",
             Self::MoveToMonitor(_) => "move-to-monitor",
             Self::MoveWorkspaceToMonitor(_) => "move-workspace-to-monitor",
-            Self::Screenshot(_) => "screenshot",
+            Self::Screenshot(..) => "screenshot",
             Self::Volume(_) => "volume",
             Self::Mute => "mute",
             Self::MicMute => "mic-mute",
@@ -626,7 +715,21 @@ impl FromStr for Action {
             "focus-monitor" => rest.parse().map(Self::FocusMonitor),
             "move-to-monitor" => one_arg()?.parse().map(Self::MoveToMonitor),
             "move-workspace-to-monitor" => one_arg()?.parse().map(Self::MoveWorkspaceToMonitor),
-            "screenshot" => one_arg()?.parse().map(Self::Screenshot),
+            "screenshot" => {
+                let mut args = rest.split_whitespace();
+                let target = args
+                    .next()
+                    .ok_or_else(|| ParseActionError::new("`screenshot` needs a target"))?
+                    .parse()?;
+                let dest = args.next().map(str::parse).transpose()?;
+                if let Some(extra) = args.next() {
+                    return Err(ParseActionError::new(format!(
+                        "`screenshot` takes a target and a destination, got `{extra}` too"
+                    )));
+                }
+                Ok(Self::Screenshot(target, dest))
+            }
+            "overview" => one_arg()?.parse().map(Self::Overview),
             "volume" => one_arg()?
                 .parse()
                 .and_then(|a| percent("volume", a, 150))
@@ -686,7 +789,9 @@ impl fmt::Display for Action {
             Self::MoveToMonitor(d) | Self::MoveWorkspaceToMonitor(d) => {
                 write!(f, " {}", d.as_str())
             }
-            Self::Screenshot(t) => write!(f, " {t}"),
+            Self::Screenshot(t, None) => write!(f, " {t}"),
+            Self::Screenshot(t, Some(d)) => write!(f, " {t} {d}"),
+            Self::Overview(t) => write!(f, " {t}"),
             Self::Volume(a) | Self::Brightness(a) => write!(f, " {a}"),
             Self::Media(c) => write!(f, " {}", c.as_str()),
             Self::None
@@ -837,6 +942,8 @@ mod tests {
             "master-count -1",
             "master-count 2",
             "column-width 0.5",
+            "overview toggle",
+            "overview close",
             "column-width +0.1",
             "layout scrolling",
             "focus-monitor right",
@@ -845,6 +952,9 @@ mod tests {
             "screenshot region",
             "screenshot window",
             "screenshot output",
+            "screenshot all",
+            "screenshot region copy",
+            "screenshot all save",
             "volume +5",
             "volume -5",
             "volume 40",

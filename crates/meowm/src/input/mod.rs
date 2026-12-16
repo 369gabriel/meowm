@@ -51,6 +51,8 @@ enum KeyAction {
     Picker(u32),
     /// Ctrl+Alt+F1…F12.
     ChangeVt(i32),
+    /// Escape or Enter while the overview is open.
+    Overview(u32),
 }
 
 /// Keys whose press triggered a binding: their release is swallowed, and a
@@ -278,6 +280,15 @@ impl State {
                 if inhibited {
                     return FilterResult::Forward;
                 }
+                if state.meow.overview_open
+                    && matches!(
+                        sym.raw(),
+                        keysyms::KEY_Escape | keysyms::KEY_Return | keysyms::KEY_KP_Enter
+                    )
+                {
+                    state.meow.held_keys.0.insert(keycode, None);
+                    return FilterResult::Intercept(Some(KeyAction::Overview(sym.raw())));
+                }
                 let found = state.meow.binds.lookup(mods_of(mods), sym);
                 tracing::debug!(
                     target: "meowm::keys",
@@ -304,6 +315,9 @@ impl State {
                 }
             }
             Some(Some(KeyAction::ChangeVt(vt))) => self.backend.change_vt(vt),
+            Some(Some(KeyAction::Overview(sym))) => {
+                self.overview_key(sym);
+            }
             Some(Some(KeyAction::Picker(sym))) => {
                 if !self.region_picker_key(sym) {
                     self.share_picker_key(sym);
@@ -532,6 +546,12 @@ impl State {
                 .unwrap_or(&[]);
             if let Some((layer, ..)) = self.meow.layer_at(pos, upper) {
                 self.layer_clicked(layer);
+            } else if self.meow.overview_shown() {
+                // The click is the overview's; apps see neither it nor
+                // its release.
+                self.overview_click(pos);
+                self.meow.bound_buttons.push(button);
+                return;
             } else if let Some(window) = self.meow.window_under(pos) {
                 self.meow.layer_focus = None;
                 let mod_held =
@@ -665,6 +685,31 @@ impl State {
 
     fn on_pointer_axis<I: InputBackend>(&mut self, event: I::PointerAxisEvent) {
         let source = event.source();
+        if self.meow.overview_shown() {
+            let pointer = self.meow.seat.get_pointer().expect("seat has a pointer");
+            let pos = pointer.current_location();
+            let upper = self
+                .meow
+                .layout
+                .monitor_at(pos)
+                .and_then(|m| self.meow.output_by_name(&m.name))
+                .map(|o| self.meow.upper_layers(o))
+                .unwrap_or(&[]);
+            if self.meow.layer_at(pos, upper).is_none() {
+                // Either axis: down or right goes to later workspaces.
+                let amount = [Axis::Vertical, Axis::Horizontal]
+                    .into_iter()
+                    .map(|axis| match event.amount_v120(axis) {
+                        Some(v120) => v120 / 120.0,
+                        None => event.amount(axis).unwrap_or(0.0) / 50.0,
+                    })
+                    .sum::<f64>();
+                if amount != 0.0 {
+                    self.overview_scroll(pos, amount);
+                }
+                return;
+            }
+        }
         if matches!(source, AxisSource::Wheel | AxisSource::WheelTilt)
             && self.wheel_binds::<I>(&event)
         {

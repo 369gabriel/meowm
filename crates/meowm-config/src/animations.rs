@@ -25,6 +25,8 @@ pub struct Animations {
     pub workspace_switch: Animation,
     /// The border changing color when focus moves.
     pub focus_ring: Animation,
+    /// Zooming out to the overview and back.
+    pub overview: Animation,
     /// A window shrinking and fading a little while it is dragged, and
     /// back when dropped.
     pub window_drag: WindowDrag,
@@ -49,6 +51,7 @@ impl Default for Animations {
             window_movement: Animation::spring_ms(1.0, 300),
             workspace_switch: Animation::spring_ms(1.0, 300),
             focus_ring: Animation::curve(Curve::EaseOutCubic, 100),
+            overview: Animation::spring_ms(1.0, 350),
             window_drag: WindowDrag {
                 animation: Animation::curve(Curve::EaseOutCubic, 150),
                 scale: 0.95,
@@ -206,6 +209,7 @@ struct RawAnimations {
     window_movement: Option<RawAnimation>,
     workspace_switch: Option<RawAnimation>,
     focus_ring: Option<RawAnimation>,
+    overview: Option<RawAnimation>,
     window_drag: Option<RawAnimation>,
 }
 
@@ -353,6 +357,7 @@ impl TryFrom<RawAnimations> for Animations {
                 "workspace_switch",
             )?,
             focus_ring: pick(raw.focus_ring, base.focus_ring, "focus_ring")?,
+            overview: pick(raw.overview, base.overview, "overview")?,
             window_drag: match raw.window_drag {
                 Some(r) => r.drag(base.window_drag)?,
                 None => base.window_drag,

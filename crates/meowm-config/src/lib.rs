@@ -66,6 +66,7 @@ pub struct Config {
     pub screenshot: Screenshot,
     pub idle: Idle,
     pub osd: Osd,
+    pub overview: Overview,
     pub xwayland: Xwayland,
     pub shell: shell::Shell,
     /// Key combo → binding. After [`Config::parse`] this holds the final
@@ -103,6 +104,7 @@ impl Default for Config {
             screenshot: Screenshot::default(),
             idle: Idle::default(),
             osd: Osd::default(),
+            overview: Overview::default(),
             xwayland: Xwayland::default(),
             shell: shell::Shell::default(),
             binds: default_binds(),
@@ -387,6 +389,39 @@ impl Default for Osd {
     }
 }
 
+/// `[overview]`: every workspace of a monitor at once, zoomed out.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Overview {
+    /// Workspaces' size, relative to the monitor (0.1–0.9).
+    #[serde(deserialize_with = "overview_zoom")]
+    pub zoom: f64,
+    /// Laid over the wallpaper behind the workspaces.
+    pub backdrop: Color,
+    /// Each workspace's background.
+    pub workspace: Color,
+    /// The focused workspace's outline.
+    pub active: Color,
+    /// Workspaces' corner radius.
+    pub corner_radius: u16,
+}
+
+impl Default for Overview {
+    fn default() -> Self {
+        Self {
+            zoom: 0.5,
+            backdrop: Color::rgba(0, 0, 0, 0x99),
+            workspace: Color::rgba(0xff, 0xff, 0xff, 0x14),
+            active: Color::rgba(0xff, 0xff, 0xff, 0x80),
+            corner_radius: 12,
+        }
+    }
+}
+
+fn overview_zoom<'de, D: Deserializer<'de>>(d: D) -> Result<f64, D::Error> {
+    ranged(d, 0.1, 0.9, "zoom")
+}
+
 /// `[screenshot]`: where screenshots go.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -398,6 +433,8 @@ pub struct Screenshot {
     pub save: bool,
     /// Copy to the clipboard.
     pub copy: bool,
+    /// Show a notification saying where it went.
+    pub notify: bool,
 }
 
 impl Default for Screenshot {
@@ -406,6 +443,7 @@ impl Default for Screenshot {
             path: "~/Pictures/Screenshots/Screenshot from %Y-%m-%d %H-%M-%S.png".into(),
             save: true,
             copy: true,
+            notify: true,
         }
     }
 }

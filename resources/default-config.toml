@@ -272,13 +272,33 @@ confirm = true            # ask before logout, reboot and poweroff
 enable = true            # popup for volume and brightness keys
 timeout_ms = 1500
 
+[overview]
+# "overview toggle" (Mod+O, or a 4-finger swipe up) zooms out to every
+# workspace of each monitor. Click a window to go to it, or a workspace to
+# switch to it; the mouse wheel moves between workspaces; Escape, Enter or
+# a 4-finger swipe down goes back.
+zoom = 0.5                   # workspaces' size, relative to the monitor
+backdrop = "#00000099"       # laid over the wallpaper
+workspace = "#ffffff14"      # each workspace's background
+active = "#ffffff80"         # the focused workspace's outline
+corner_radius = 12
+
 [screenshot]
-# Taken with the screenshot action: "screenshot region" (drag a rectangle,
-# click a window, or Enter for the whole monitor; Escape cancels),
-# "screenshot window" (the focused one) or "screenshot output".
+# Taken with the screenshot action:
+#   "screenshot region" (Print): every monitor freezes. Drag an area (it
+#     can span monitors), or click a window or a monitor; A picks all
+#     monitors. Then choose Copy, Save or Copy & save in the toolbar (or
+#     press C, S, or Enter for the highlighted one). Escape cancels.
+#   "screenshot output" (Ctrl+Print): the focused monitor.
+#   "screenshot all" (Shift+Print): every monitor, side by side.
+#   "screenshot window" (Alt+Print): the focused window.
+# Add copy, save or both to go straight there: "screenshot region copy".
+# Otherwise these say where screenshots go (and which button is
+# highlighted):
 path = "~/Pictures/Screenshots/Screenshot from %Y-%m-%d %H-%M-%S.png"
 save = true              # write the PNG to path (strftime fields allowed)
 copy = true              # put it on the clipboard
+notify = true            # a notification saying where it went
 
 # Each animation is a spring or an easing curve, and each takes a duration:
 #   spring = { damping_ratio = 1.0, duration_ms = 300 }
@@ -309,6 +329,9 @@ spring = { damping_ratio = 1.0, duration_ms = 300 }
 
 [animations.workspace_switch]  # sliding between workspaces; settling after a swipe
 spring = { damping_ratio = 1.0, duration_ms = 300 }
+
+[animations.overview]          # zooming out to the overview and back
+spring = { damping_ratio = 1.0, duration_ms = 350 }
 
 [animations.focus_ring]        # border color when focus moves
 curve = "ease-out-cubic"
@@ -443,7 +466,10 @@ sensitivity = 1.0        # how far they move per finger distance
 #   column-width <0.5|+0.1|-0.1>  the focused column's width (scrolling)
 #   master-count <1|+1|-1>
 #   focus-monitor <dir or name> | move-to-monitor <dir> | move-workspace-to-monitor <dir>
-#   screenshot <region|window|output>
+#   screenshot <region|window|output|all> [copy|save|both]
+#                                 without copy/save/both: [screenshot] says,
+#                                 and the region picker lets you choose
+#   overview <toggle|open|close>
 #   volume <+5|-5|50> | mute | mic-mute | brightness <+5|-5|50>
 #   media <play-pause|play|pause|stop|next|previous>
 #   lock | power-off-monitors | suspend
@@ -455,6 +481,9 @@ sensitivity = 1.0        # how far they move per finger distance
 
 "Mod+V" = "toggle-floating"
 "Mod+F" = "toggle-fullscreen"
+"Mod+O" = "overview toggle"
+"swipe:4:up" = "overview open"
+"swipe:4:down" = "overview close"
 "Mod+Space" = "layout next"
 "Mod+Shift+Space" = "layout prev"
 "Mod+Shift+Return" = "swap-master"
@@ -516,6 +545,7 @@ sensitivity = 1.0        # how far they move per finger distance
 "Print" = { action = "screenshot region", repeat = false }
 "Ctrl+Print" = { action = "screenshot output", repeat = false }
 "Alt+Print" = { action = "screenshot window", repeat = false }
+"Shift+Print" = { action = "screenshot all", repeat = false }
 "Mod+Alt+L" = { action = "lock", repeat = false }
 
 # meowm-shell: the app launcher, the notification center (and closing the

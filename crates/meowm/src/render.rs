@@ -5,7 +5,10 @@
 //! buffers, one persistent buffer per border side) so the damage tracker
 //! only redraws what actually changed.
 
-use std::cell::{Cell, RefCell};
+use std::{
+    cell::{Cell, RefCell},
+    collections::HashMap,
+};
 
 use smithay::{
     backend::renderer::{
@@ -123,6 +126,23 @@ where
 }
 
 /// Where a window's border and shadow go, and how they look.
+/// Where a workspace is drawn: a point `x` of it (global) shows at
+/// `monitor origin + offset + (x - monitor origin) * zoom`. Workspaces
+/// sliding move by `offset`; the overview also shrinks them.
+#[derive(Debug, Clone, Copy)]
+struct View {
+    offset: Point<f64, Logical>,
+    zoom: f64,
+}
+
+/// The overview's backgrounds on one monitor (kept so their ids last).
+#[derive(Default)]
+pub struct OverviewDeco {
+    backdrop: DecorationCache,
+    ring: DecorationCache,
+    cards: HashMap<usize, DecorationCache>,
+}
+
 struct Frame {
     /// The window itself, border excluded, output-local.
     inner: Rect,
@@ -255,9 +275,32 @@ impl Meow {
         }
 
         let now = self.now();
-        self.closing_elements(renderer, &mon.name, origin, scale, &mut elements);
+        let cards = self.overview_cards(&mon.name, now);
+        let shown: Vec<(usize, View)> = match &cards {
+            None => {
+                self.closing_elements(renderer, &mon.name, origin, scale, &mut elements);
+                self.shown_workspaces(&mon.name, now)
+                    .into_iter()
+                    .map(|(ws, offset)| (ws, View { offset, zoom: 1.0 }))
+                    .collect()
+            }
+            Some(cards) => cards
+                .iter()
+                .map(|c| {
+                    let offset = c.rect.loc - origin.to_f64();
+                    (
+                        c.ws,
+                        View {
+                            offset,
+                            zoom: c.zoom,
+                        },
+                    )
+                })
+                .collect(),
+        };
         let focused = self.layout.focused();
-        for (ws, offset) in self.shown_workspaces(&mon.name, now) {
+        for (ws, view) in shown {
+            let offset = view.offset;
             let mut tiles = mon.workspaces[ws].visible();
             // The focused tile above the other tiles (it is usually the one
             // moving), floating windows still above all of them.
@@ -269,9 +312,9 @@ impl Meow {
                 let t = tiles.remove(i);
                 tiles.insert(floating_from - 1, t);
             }
-            // While workspaces slide, the scrolling layout's columns off the
-            // monitor would slide into view with them.
-            let sliding = offset.x != 0.0 || offset.y != 0.0;
+            // While workspaces slide (or zoom out), the scrolling layout's
+            // columns off the monitor would come into view with them.
+            let sliding = offset.x != 0.0 || offset.y != 0.0 || view.zoom != 1.0;
             let strip = sliding && mon.workspaces[ws].kind == meowm_ipc::LayoutKind::Scrolling;
             let monitor = mon.geometry.to_f64();
             for tile in tiles.into_iter().rev() {
@@ -282,13 +325,21 @@ impl Meow {
                     renderer,
                     tile,
                     origin,
-                    offset,
+                    view,
                     scale,
                     now,
-                    blur.as_ref(),
+                    // The blur shows the wallpaper behind the window's
+                    // place on screen, which zooming would move.
+                    blur.as_ref().filter(|_| view.zoom == 1.0),
                     &mut elements,
                 );
             }
+            if cards.is_some() {
+                self.overview_card_elements(renderer, &mon.name, ws, view, &mut elements);
+            }
+        }
+        if cards.is_some() {
+            self.overview_backdrop_elements(renderer, &mon.name, mon.geometry, &mut elements);
         }
 
         for layer in [Layer::Bottom, Layer::Background] {
@@ -314,15 +365,106 @@ impl Meow {
         elements
     }
 
+    /// A workspace's background and, for the focused one, its outline,
+    /// in the overview.
+    fn overview_card_elements<R>(
+        &self,
+        renderer: &mut R,
+        monitor: &str,
+        ws: usize,
+        view: View,
+        out: &mut Vec<MeowElement<R>>,
+    ) where
+        R: MeowRenderer,
+        R::TextureId: Clone + Send + 'static,
+    {
+        let Some(shaders) = shaders(renderer.gles()) else {
+            return;
+        };
+        let Some(mon) = self.layout.monitor(monitor) else {
+            return;
+        };
+        let p = self.overview_progress(self.now()) as f32;
+        let cfg = &self.config.overview;
+        let size = mon.geometry.size.to_f64().upscale(view.zoom);
+        let area = Rect::new(view.offset.to_i32_round(), size.to_i32_round());
+        let radius = f32::from(cfg.corner_radius);
+        let mut decos = self.overview_deco.borrow_mut();
+        let deco = decos.entry(monitor.to_owned()).or_default();
+        let fill = (area.size.w.max(area.size.h)) as f32;
+        if ws == mon.active_index()
+            && self
+                .layout
+                .active_monitor()
+                .is_some_and(|m| m.name == monitor)
+        {
+            let w = 2;
+            let ring = Rect::new(
+                (area.loc.x - w, area.loc.y - w).into(),
+                (area.size.w + 2 * w, area.size.h + 2 * w).into(),
+            );
+            let e = deco.ring.border(
+                &shaders,
+                ring,
+                cfg.active.premultiplied(),
+                radius,
+                w as f32,
+                p,
+            );
+            out.push(MeowElement::Shader(e));
+        }
+        let card = deco.cards.entry(ws).or_default();
+        // A ring thicker than the card fills it.
+        let e = card.border(
+            &shaders,
+            area,
+            cfg.workspace.premultiplied(),
+            radius - fill,
+            fill,
+            p,
+        );
+        out.push(MeowElement::Shader(e));
+    }
+
+    /// The overview's backdrop over the wallpaper and bottom panels.
+    fn overview_backdrop_elements<R>(
+        &self,
+        renderer: &mut R,
+        monitor: &str,
+        geometry: Rect,
+        out: &mut Vec<MeowElement<R>>,
+    ) where
+        R: MeowRenderer,
+        R::TextureId: Clone + Send + 'static,
+    {
+        let Some(shaders) = shaders(renderer.gles()) else {
+            return;
+        };
+        let p = self.overview_progress(self.now()) as f32;
+        let area = Rect::from_size(geometry.size);
+        let fill = (area.size.w.max(area.size.h)) as f32;
+        let mut decos = self.overview_deco.borrow_mut();
+        let deco = decos.entry(monitor.to_owned()).or_default();
+        let e = deco.backdrop.border(
+            &shaders,
+            area,
+            self.config.overview.backdrop.premultiplied(),
+            -fill,
+            fill,
+            p,
+        );
+        out.push(MeowElement::Shader(e));
+    }
+
     /// A window, its border and its shadow, where its animations put it
-    /// now. `offset` shifts it (workspaces sliding).
+    /// now. `view` moves it with its workspace (sliding, the overview).
     #[allow(clippy::too_many_arguments)]
     fn tile_elements<R>(
         &self,
         renderer: &mut R,
         tile: &Tile<Window>,
         origin: Point<i32, Logical>,
-        offset: Point<f64, Logical>,
+        view: View,
         scale: Scale<f64>,
         now: std::time::Duration,
         blur: Option<&BlurCtx>,
@@ -331,6 +473,13 @@ impl Meow {
         R: MeowRenderer,
         R::TextureId: Clone + Send + 'static,
     {
+        // Barely zoomed: just moved (a scale about a far-away point would
+        // lose precision).
+        let (offset, outer) = if 1.0 - view.zoom < 1e-3 {
+            (view.offset, None)
+        } else {
+            (Point::default(), Some(view))
+        };
         let geo = self.animated_geometry(tile, now);
         let bw = self.border_width(tile);
         let x = (geo.loc.x + offset.x).round() as i32;
@@ -391,11 +540,22 @@ impl Meow {
         let lift = self.drag_lift(&tile.window, now);
         let drag = &self.config.animations.window_drag;
         let alpha = (open.unwrap_or(1.0) * lerp(1.0, drag.opacity, lift)) as f32;
-        let zoom = open.map_or(1.0, |p| lerp(OPEN_SCALE, 1.0, p)) * lerp(1.0, drag.scale, lift);
-        let zoom = (zoom != 1.0).then_some(zoom);
+        let own = open.map_or(1.0, |p| lerp(OPEN_SCALE, 1.0, p)) * lerp(1.0, drag.scale, lift);
         let local = |p: Point<i32, Logical>| p - origin;
-        let center = local(frame.loc + Point::from((frame.size.w / 2, frame.size.h / 2)))
+        let own_center = local(frame.loc + Point::from((frame.size.w / 2, frame.size.h / 2)))
             .to_physical_precise_round(scale);
+        // The window's own scale (opening, dragged) about its center, then
+        // the workspace's: together one scale about one point.
+        let (center, zoom) = match outer {
+            None => (own_center, (own != 1.0).then_some(own)),
+            Some(v) => {
+                let s = own * v.zoom;
+                let t: Point<f64, Physical> = v.offset.to_physical(scale);
+                let c1: Point<f64, Physical> = own_center.to_f64();
+                let moved = t + c1.upscale((1.0 - own) * v.zoom);
+                (moved.downscale(1.0 - s).to_i32_round(), Some(s))
+            }
+        };
         let crop = Rectangle::<i32, Physical>::new(
             local(frame.loc).to_physical_precise_round(scale),
             frame.size.to_physical_precise_round(scale),
@@ -767,7 +927,11 @@ impl Meow {
             pos,
             buffer,
             None,
-            None,
+            // All of it: without this the logical size would be read as
+            // pixels and cut the cursor on scaled monitors.
+            Some(crate::picture::whole(
+                (img.width as i32, img.height as i32).into(),
+            )),
             Some(logical.to_i32_round()),
             Kind::Cursor,
         ) {

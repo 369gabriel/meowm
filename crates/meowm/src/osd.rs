@@ -7,24 +7,19 @@ use std::time::Duration;
 
 use meowm_config::{AnimationKind, Color, Curve};
 use smithay::{
-    backend::{
-        allocator::Fourcc,
-        renderer::element::{
-            Kind,
-            memory::{MemoryRenderBuffer, MemoryRenderBufferRenderElement},
-        },
-    },
+    backend::{allocator::Fourcc, renderer::element::Kind},
     output::Output,
     reexports::calloop::{
         RegistrationToken,
         timer::{TimeoutAction, Timer},
     },
-    utils::{Logical, Point, Size, Transform},
+    utils::{Logical, Point, Size},
 };
 use tiny_skia::{
     FillRule, LineCap, Paint, PathBuilder, Pixmap, Rect as SkRect, Stroke, Transform as SkTransform,
 };
 
+use crate::picture::Picture;
 use crate::{
     anim::Anim,
     render::MeowElement,
@@ -41,7 +36,7 @@ pub enum OsdKind {
 
 pub struct Osd {
     monitor: String,
-    picture: MemoryRenderBuffer,
+    picture: Picture,
     alpha: Anim,
     hide: Option<RegistrationToken>,
 }
@@ -156,13 +151,11 @@ impl Meow {
             mon.geometry.size.h - size.h - BOTTOM,
         ));
         let scale = output.current_scale().fractional_scale();
-        if let Ok(elem) = MemoryRenderBufferRenderElement::from_buffer(
+        if let Ok(elem) = osd.picture.element(
             renderer,
             loc.to_f64().to_physical(scale),
-            &osd.picture,
             Some(alpha),
-            None,
-            Some(size),
+            size,
             Kind::Unspecified,
         ) {
             out.push(MeowElement::Memory(elem));
@@ -236,13 +229,7 @@ fn arc(pb: &mut PathBuilder, cx: f32, cy: f32, r: f32, from: f32, to: f32) {
 }
 
 /// Draws the pill at `scale` into a buffer.
-fn draw(
-    kind: OsdKind,
-    percent: u32,
-    muted: bool,
-    scale: f32,
-    c: Colors,
-) -> Option<MemoryRenderBuffer> {
+fn draw(kind: OsdKind, percent: u32, muted: bool, scale: f32, c: Colors) -> Option<Picture> {
     let (w, h) = (
         (WIDTH * scale).round() as u32,
         (HEIGHT * scale).round() as u32,
@@ -338,13 +325,10 @@ fn draw(
         pix.fill_rect(r, &paint(fg, 1.0), t, None);
     }
 
-    Some(MemoryRenderBuffer::from_slice(
+    Some(Picture::new(
         pix.data(),
         Fourcc::Abgr8888,
         (w as i32, h as i32),
-        1,
-        Transform::Normal,
-        None,
     ))
 }
 

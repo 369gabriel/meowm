@@ -33,7 +33,9 @@ Windows and layout:
   another monitor the pointer jumps there (`general.focus_follows_mouse`,
   `general.warp_pointer`)
 - keybindings and window rules
-- a TOML config that reloads when you save it
+- a TOML config that reloads when you save it. On the first start meowm
+  writes the default one, with every setting explained, to
+  `~/.config/meowm/meowm.toml`
 - autostart
 
 On a TTY:
@@ -83,6 +85,10 @@ Looks and feel:
   window with `[[rule]] blur`, per bar or panel with `[[layer_rule]]`). It
   blurs the wallpaper, not the windows behind, so it costs almost nothing:
   the blurred copy is made once, when the wallpaper loads
+- an overview (Mod+O, or a 4-finger swipe up): each monitor zooms out to
+  show its workspaces side by side. Click a window to go to it or a
+  workspace to switch to it, scroll to move between workspaces, Escape or
+  Enter to go back (`[overview]`)
 - touchpad: a 3-finger swipe moves between workspaces, following the
   fingers; a quick flick switches, a slow partial drag snaps back, and the
   ends stretch like a rubber band (`[gestures.workspace_swipe]`)
@@ -100,10 +106,13 @@ Built in (no helper programs needed):
   (no root, no brightnessctl)
 - wallpaper (`[wallpaper]`, or per monitor in `[[output]]`): fill, fit,
   stretch, center or tile
-- screenshots of a region, a window or a monitor, saved as PNG and copied
-  to the clipboard (`[screenshot]`). Picking a region freezes the screen;
-  drag a rectangle, click a window or a monitor, Enter or Space for the
-  whole monitor, Escape to cancel
+- screenshots of an area, a window, a monitor or all monitors, saved as
+  PNG to `~/Pictures/Screenshots` and/or copied to the clipboard, with a
+  notification saying where it went (`[screenshot]`). Picking an area
+  freezes every monitor: drag a rectangle (across monitors too), click a
+  window or a monitor, or press A for all of them; then choose Copy, Save
+  or Copy & save in the toolbar (or C, S, Enter). Escape cancels.
+  `screenshot region copy` (and `save`) skip the toolbar
 - idle (`[idle]`, off by default): dim, then lock, then turn the monitors
   off, then suspend; apps playing video hold it off. Optionally lock
   before the computer sleeps. Mind the swaylock PAM note above before

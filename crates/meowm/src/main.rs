@@ -17,6 +17,8 @@ mod msg;
 mod osd;
 mod output;
 mod output_management;
+mod overview;
+mod picture;
 mod render;
 mod screencopy;
 mod screenshot;
@@ -207,6 +209,33 @@ fn validate(path: Option<PathBuf>) -> ExitCode {
     }
 }
 
+/// On the first start, writes the default config (every setting, with its
+/// explanation) where meowm looks for it, to edit from there. Never
+/// replaces a file, or a link, that is already there.
+fn create_config(path: &std::path::Path) {
+    use std::io::Write;
+    if path.symlink_metadata().is_ok() {
+        return;
+    }
+    let written = path
+        .parent()
+        .map_or(Ok(()), std::fs::create_dir_all)
+        .and_then(|()| {
+            std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(path)
+        })
+        .and_then(|mut f| f.write_all(DEFAULT_CONFIG.as_bytes()));
+    match written {
+        Ok(()) => info!(
+            "first start: wrote the default config to {}",
+            path.display()
+        ),
+        Err(e) => warn!("cannot write the default config to {}: {e}", path.display()),
+    }
+}
+
 fn run(config_path: Option<PathBuf>, kind: BackendKind, session: bool) -> anyhow::Result<()> {
     // `kill`, Ctrl+C and a closed terminal end meowm cleanly (removing its
     // sockets). Blocked here, before any thread exists, so no thread is
@@ -216,7 +245,11 @@ fn run(config_path: Option<PathBuf>, kind: BackendKind, session: bool) -> anyhow
         calloop::signals::Signal::SIGINT,
         calloop::signals::Signal::SIGHUP,
     ])?;
-    let config_path = config_path.unwrap_or_else(Config::default_path);
+    let config_path = config_path.unwrap_or_else(|| {
+        let path = Config::default_path();
+        create_config(&path);
+        path
+    });
     // File watch events carry absolute paths.
     let config_path = std::path::absolute(&config_path).unwrap_or(config_path);
     let config_text = std::fs::read_to_string(&config_path).ok();
@@ -310,4 +343,22 @@ fn run(config_path: Option<PathBuf>, kind: BackendKind, session: bool) -> anyhow
     event_loop.run(None, &mut state, |state| state.refresh_and_flush())?;
     info!("bye");
     Ok(())
+}
+
+#[cfg(test)]
+mod first_start {
+    use super::*;
+
+    #[test]
+    fn writes_the_default_config_once() {
+        let dir = std::env::temp_dir().join(format!("meowm-first-start-{}", std::process::id()));
+        let path = dir.join("meowm").join("meowm.toml");
+        create_config(&path);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), DEFAULT_CONFIG);
+        // Edited later: a second start leaves it alone.
+        std::fs::write(&path, "# mine\n").unwrap();
+        create_config(&path);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "# mine\n");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }

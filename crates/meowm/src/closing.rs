@@ -9,10 +9,7 @@ use smithay::{
         renderer::{
             ExportMem, Offscreen,
             element::{
-                Id, Kind,
-                memory::{MemoryRenderBuffer, MemoryRenderBufferRenderElement},
-                solid::SolidColorRenderElement,
-                surface::WaylandSurfaceRenderElement,
+                Id, Kind, solid::SolidColorRenderElement, surface::WaylandSurfaceRenderElement,
                 utils::RescaleRenderElement,
             },
             gles::GlesTexture,
@@ -21,10 +18,11 @@ use smithay::{
     },
     desktop::Window,
     render_elements,
-    utils::{Logical, Physical, Point, Rectangle, Scale, Size, Transform},
+    utils::{Logical, Physical, Point, Rectangle, Scale, Size},
 };
 use tracing::debug;
 
+use crate::picture::Picture;
 use crate::{
     anim::{Anim, lerp},
     render::{MeowElement, window_surface_elements},
@@ -40,7 +38,7 @@ pub struct Closing {
     monitor: String,
     /// Where it was, border included, global.
     rect: Rectangle<f64, Logical>,
-    picture: MemoryRenderBuffer,
+    picture: Picture,
     anim: Anim,
 }
 
@@ -177,14 +175,7 @@ impl State {
         let radius = meow.corner_radius(tile);
         let picture =
             match crate::backend::draw_picture(self, window, size, border, color, radius, scale) {
-                Ok(p) => MemoryRenderBuffer::from_slice(
-                    &p.pixels,
-                    Fourcc::Abgr8888,
-                    (p.size.w, p.size.h),
-                    1,
-                    Transform::Normal,
-                    None,
-                ),
+                Ok(p) => Picture::new(&p.pixels, Fourcc::Abgr8888, (p.size.w, p.size.h)),
                 Err(err) => {
                     debug!("no close animation: {err}");
                     return;
@@ -223,13 +214,11 @@ impl Meow {
             let center = (local + Point::from((c.rect.size.w / 2.0, c.rect.size.h / 2.0)))
                 .to_physical(scale)
                 .to_i32_round();
-            let Ok(elem) = MemoryRenderBufferRenderElement::from_buffer(
+            let Ok(elem) = c.picture.element(
                 renderer,
                 local.to_physical(scale),
-                &c.picture,
                 Some((1.0 - p) as f32),
-                None,
-                Some(c.rect.size.to_i32_round()),
+                c.rect.size.to_i32_round(),
                 Kind::Unspecified,
             ) else {
                 continue;

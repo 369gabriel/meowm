@@ -337,6 +337,7 @@ impl Meow {
             || self.is_closing_on(&name, now)
             || self.osd_animating(output, now)
             || self.dim_animating(now)
+            || self.overview_animating(now)
         {
             return true;
         }

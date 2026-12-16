@@ -371,6 +371,9 @@ pub fn default_bind_pairs() -> Vec<(String, String)> {
         ("Mod+Shift+R", "reload-config"),
         ("Mod+V", "toggle-floating"),
         ("Mod+F", "toggle-fullscreen"),
+        ("Mod+O", "overview toggle"),
+        ("swipe:4:up", "overview open"),
+        ("swipe:4:down", "overview close"),
         ("Mod+Space", "layout next"),
         ("Mod+Shift+Space", "layout prev"),
         ("Mod+Shift+Return", "swap-master"),
@@ -394,6 +397,7 @@ pub fn default_bind_pairs() -> Vec<(String, String)> {
         ("Print", "screenshot region"),
         ("Ctrl+Print", "screenshot output"),
         ("Alt+Print", "screenshot window"),
+        ("Shift+Print", "screenshot all"),
         ("Mod+Alt+L", "lock"),
         ("Mod+R", "launcher"),
         ("Mod+N", "notifications"),
@@ -455,7 +459,7 @@ pub fn default_binds() -> Binds {
                     bind.allow_when_locked = true;
                     bind.repeat = false;
                 }
-                Action::Screenshot(_) | Action::Lock | Action::Shell(_) => bind.repeat = false,
+                Action::Screenshot(..) | Action::Lock | Action::Shell(_) => bind.repeat = false,
                 _ => {}
             }
             (combo, bind)

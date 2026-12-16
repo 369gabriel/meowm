@@ -64,8 +64,8 @@ impl State {
             }
             Action::MoveToMonitor(d) => layout.move_to_monitor(d),
             Action::MoveWorkspaceToMonitor(d) => layout.move_workspace_to_monitor(d),
-            Action::Screenshot(t) => {
-                self.screenshot(t);
+            Action::Screenshot(t, d) => {
+                self.screenshot(t, d);
                 return;
             }
             Action::Volume(a) => {
@@ -102,6 +102,10 @@ impl State {
             }
             Action::Shell(a) => {
                 self.shell_action(a);
+                return;
+            }
+            Action::Overview(t) => {
+                self.overview_action(t);
                 return;
             }
         }

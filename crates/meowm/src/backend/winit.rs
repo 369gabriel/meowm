@@ -59,7 +59,9 @@ impl WinitBackend {
             Some(mode),
             // GL renders upside down relative to winit's window.
             Some(Transform::Flipped180),
-            Some(Scale::Fractional(backend.window().scale_factor())),
+            Some(Scale::Fractional(nested_scale(
+                backend.window().scale_factor(),
+            ))),
             Some((0, 0).into()),
         );
         output.set_preferred(mode);
@@ -128,6 +130,16 @@ impl WinitBackend {
     }
 }
 
+/// The window's scale, or `MEOWM_WINIT_SCALE` (for trying fractional
+/// scales when the host desktop isn't scaled).
+fn nested_scale(window: f64) -> f64 {
+    std::env::var("MEOWM_WINIT_SCALE")
+        .ok()
+        .and_then(|s| s.parse::<f64>().ok())
+        .filter(|s| (0.25..=4.0).contains(s))
+        .unwrap_or(window)
+}
+
 fn on_event(state: &mut State, event: WinitEvent) {
     match event {
         WinitEvent::Resized { size, scale_factor } => {
@@ -141,7 +153,7 @@ fn on_event(state: &mut State, event: WinitEvent) {
             b.output.change_current_state(
                 Some(mode),
                 None,
-                Some(Scale::Fractional(scale_factor)),
+                Some(Scale::Fractional(nested_scale(scale_factor))),
                 None,
             );
             b.output.set_preferred(mode);

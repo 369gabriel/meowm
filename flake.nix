@@ -26,7 +26,9 @@
           pixman
           libpulseaudio
           fontconfig
-          libdisplay-info_0_3 # monitor names from EDID
+          # Monitor names from EDID. The crate wants 0.3: newer nixpkgs call
+          # it libdisplay-info_0_3, older ones (May 2026) libdisplay-info.
+          (pkgs.libdisplay-info_0_3 or pkgs.libdisplay-info)
         ];
 
       # Libraries that are dlopen()ed at runtime (EGL/GL, wayland-client for the
@@ -86,8 +88,11 @@
               --replace-fail "chooser_cmd=meowm" "chooser_cmd=$out/bin/meowm"
           '';
           # After fixup, which shrinks the rpath to the linked libraries only.
+          # Every binary needs it: the shell and settings dlopen() wayland too.
           postFixup = ''
-            patchelf --add-rpath ${runtimeRpath pkgs} $out/bin/meowm
+            for bin in $out/bin/*; do
+              patchelf --add-rpath ${runtimeRpath pkgs} "$bin"
+            done
           '';
           passthru.providedSessions = [ "meowm" ];
           meta.mainProgram = "meowm";

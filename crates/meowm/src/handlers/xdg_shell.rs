@@ -77,6 +77,13 @@ impl XdgShellHandler for State {
         }
     }
 
+    fn popup_destroyed(&mut self, _surface: PopupSurface) {
+        // Once it is really gone (the client destroys its surface next).
+        self.meow
+            .loop_handle
+            .insert_idle(|state| state.focus_after_popup());
+    }
+
     fn reposition_request(
         &mut self,
         surface: PopupSurface,

@@ -37,6 +37,11 @@ pub enum MsgCommand {
     Subscribe {
         kinds: Vec<String>,
     },
+    /// Ask the user to click a monitor, and print its name (exits with 1
+    /// when cancelled). This is xdg-desktop-portal-wlr's chooser for screen
+    /// sharing: given its list on stdin ("Monitor: <name> ..."), it prints
+    /// the line of the monitor picked.
+    PickOutput,
 }
 
 pub fn run(cmd: MsgCommand, json: bool) -> anyhow::Result<()> {
@@ -74,6 +79,7 @@ pub fn run(cmd: MsgCommand, json: bool) -> anyhow::Result<()> {
                 )
             }
         }
+        MsgCommand::PickOutput => return pick_output(&mut conn),
         MsgCommand::Subscribe { kinds } => {
             let kinds = if kinds.is_empty() {
                 EventKind::ALL.to_vec()
@@ -117,8 +123,45 @@ pub fn run(cmd: MsgCommand, json: bool) -> anyhow::Result<()> {
         }
         Reply::FocusedWindow(Some(w)) => println!("{}", format_window(&w)),
         Reply::FocusedWindow(None) => println!("no window is focused"),
+        Reply::Picked(name) => println!("{}", name.unwrap_or_default()),
     }
     Ok(())
+}
+
+/// `msg pick-output`.
+fn pick_output(conn: &mut Connection) -> anyhow::Result<()> {
+    use std::io::{BufRead, IsTerminal};
+    let stdin = std::io::stdin();
+    let offered: Vec<String> = if stdin.is_terminal() {
+        Vec::new()
+    } else {
+        stdin.lock().lines().map_while(Result::ok).collect()
+    };
+    let name = match conn.send(&Request::PickOutput)? {
+        Ok(Reply::Picked(Some(name))) => name,
+        Ok(Reply::Picked(None)) => bail!("cancelled"),
+        Ok(other) => bail!("unexpected reply: {other:?}"),
+        Err(err) => bail!("{err}"),
+    };
+    if offered.is_empty() {
+        println!("{name}");
+        return Ok(());
+    }
+    match offered_line(&offered, &name) {
+        Some(line) => println!("{line}"),
+        None => bail!("{name} wasn't offered"),
+    }
+    Ok(())
+}
+
+/// The chooser line for monitor `name`: "Monitor: <name>" or "Monitor:
+/// <name> <description>".
+fn offered_line<'a>(offered: &'a [String], name: &str) -> Option<&'a str> {
+    offered.iter().map(String::as_str).find(|line| {
+        line.strip_prefix("Monitor: ").is_some_and(|rest| {
+            rest == name || rest.strip_prefix(name).is_some_and(|r| r.starts_with(' '))
+        })
+    })
 }
 
 /// Quotes an argument for the action parser if it needs it.
@@ -328,6 +371,22 @@ fn format_window(w: &WindowInfo) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn finds_the_portals_line() {
+        let offered = vec![
+            "Monitor: DP-1 LG Electronics LG ULTRAGEAR".to_owned(),
+            "Monitor: DP-10 Philips".to_owned(),
+            "Window: kitty (abc)".to_owned(),
+        ];
+        assert_eq!(offered_line(&offered, "DP-1"), Some(offered[0].as_str()));
+        assert_eq!(offered_line(&offered, "DP-10"), Some(offered[1].as_str()));
+        assert_eq!(offered_line(&offered, "DP-2"), None);
+        assert_eq!(
+            offered_line(&["Monitor: eDP-1".to_owned()], "eDP-1"),
+            Some("Monitor: eDP-1")
+        );
+    }
 
     #[test]
     fn refresh_rates_print_like_the_config_writes_them() {

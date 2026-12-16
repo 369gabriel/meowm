@@ -18,7 +18,7 @@ use std::{
 use meowm_config::{ModeSpec, Transform as ConfigTransform, Vrr};
 use meowm_ipc::{
     Event, EventKind, ModeInfo, OutputChange, OutputInfo, OutputState, Reply, Request, Response,
-    WindowInfo, WorkspaceInfo,
+    ShellAction, WindowInfo, WorkspaceInfo,
 };
 use serde::{Deserialize, de::IntoDeserializer};
 use smithay::{
@@ -171,6 +171,13 @@ impl Meow {
         }
     }
 
+    /// Sends a client the response to its request.
+    pub fn ipc_reply(&mut self, id: u64, response: Response) {
+        let json = serde_json::to_string(&response)
+            .unwrap_or_else(|err| format!("{{\"Err\":\"cannot encode the reply: {err}\"}}"));
+        self.ipc_send(id, &json);
+    }
+
     /// Queues a line for a client and writes what the socket takes.
     fn ipc_send(&mut self, id: u64, line: &str) {
         let Some(client) = self.ipc_client(id) else {
@@ -273,12 +280,14 @@ impl State {
 
         for line in lines.into_iter().filter(|l| !l.is_empty()) {
             let (response, subscribed) = self.ipc_request(id, &line);
-            let json = serde_json::to_string(&response)
-                .unwrap_or_else(|err| format!("{{\"Err\":\"cannot encode the reply: {err}\"}}"));
-            self.meow.ipc_send(id, &json);
+            if let Some(response) = response {
+                self.meow.ipc_reply(id, response);
+            }
             // The current state follows the subscription's reply at once.
             for kind in subscribed {
-                let event = self.ipc_event(kind);
+                let Some(event) = self.ipc_event(kind) else {
+                    continue;
+                };
                 if let Ok(json) = serde_json::to_string(&event) {
                     self.meow.ipc_send(id, &json);
                 }
@@ -289,6 +298,15 @@ impl State {
         }
 
         if eof {
+            // Nobody is waiting for the answer anymore.
+            if self
+                .meow
+                .share_picker
+                .as_ref()
+                .is_some_and(|p| p.requester == id)
+            {
+                self.end_share_picker(None);
+            }
             self.meow.ipc_drop(id);
             return PostAction::Remove;
         }
@@ -298,11 +316,12 @@ impl State {
         PostAction::Continue
     }
 
-    /// Answers a request, and lists newly subscribed event kinds.
-    fn ipc_request(&mut self, id: u64, line: &str) -> (Response, Vec<EventKind>) {
+    /// Answers a request (`None`: later, see [`Meow::ipc_reply`]), and
+    /// lists newly subscribed event kinds.
+    fn ipc_request(&mut self, id: u64, line: &str) -> (Option<Response>, Vec<EventKind>) {
         let request: Request = match serde_json::from_str(line) {
             Ok(r) => r,
-            Err(err) => return (Err(format!("bad request: {err}")), Vec::new()),
+            Err(err) => return (Some(Err(format!("bad request: {err}"))), Vec::new()),
         };
         let response = match request {
             Request::Version => Ok(Reply::Version(env!("CARGO_PKG_VERSION").into())),
@@ -322,26 +341,56 @@ impl State {
                 // this client gets is also what was last sent to everyone.
                 self.refresh_ipc();
                 let Some(client) = self.meow.ipc_client(id) else {
-                    return (Ok(Reply::Ok), Vec::new());
+                    return (Some(Ok(Reply::Ok)), Vec::new());
                 };
                 let new: Vec<EventKind> = kinds
                     .into_iter()
                     .filter(|k| !client.subscriptions.contains(k))
                     .collect();
                 client.subscriptions.extend(&new);
-                return (Ok(Reply::Ok), new);
+                return (Some(Ok(Reply::Ok)), new);
+            }
+            Request::PickOutput => {
+                self.start_share_picker(id);
+                return (None, Vec::new());
             }
         };
-        (response, Vec::new())
+        (Some(response), Vec::new())
     }
 
-    fn ipc_event(&mut self, kind: EventKind) -> Event {
-        match kind {
+    /// The current state of `kind` (`None`: it isn't state).
+    fn ipc_event(&mut self, kind: EventKind) -> Option<Event> {
+        Some(match kind {
             EventKind::Workspaces => Event::Workspaces(self.meow.workspace_infos()),
             EventKind::Windows => Event::Windows(self.meow.window_infos()),
             EventKind::Focus => Event::Focus(self.meow.focused_window_info()),
             EventKind::Outputs => Event::Outputs(self.output_infos()),
             EventKind::Config => Event::Config(self.meow.config_generation),
+            EventKind::Shell => return None,
+        })
+    }
+
+    /// Passes a binding on to meowm-shell (and anyone else listening).
+    pub fn shell_action(&mut self, action: ShellAction) {
+        let ids: Vec<u64> = self.meow.ipc.as_ref().map_or_else(Vec::new, |ipc| {
+            ipc.clients
+                .iter()
+                .filter(|c| c.subscriptions.contains(&EventKind::Shell))
+                .map(|c| c.id)
+                .collect()
+        });
+        if ids.is_empty() {
+            warn!(
+                "`{}` needs meowm-shell, which isn't running",
+                action.as_str()
+            );
+            return;
+        }
+        let Ok(json) = serde_json::to_string(&Event::Shell(action)) else {
+            return;
+        };
+        for id in ids {
+            self.meow.ipc_send(id, &json);
         }
     }
 
@@ -351,12 +400,14 @@ impl State {
         let Some(ipc) = &self.meow.ipc else {
             return;
         };
-        let wanted: Vec<EventKind> = EventKind::ALL
+        let wanted: Vec<EventKind> = EventKind::STATE
             .into_iter()
             .filter(|k| ipc.clients.iter().any(|c| c.subscriptions.contains(k)))
             .collect();
         for kind in wanted {
-            let event = self.ipc_event(kind);
+            let Some(event) = self.ipc_event(kind) else {
+                continue;
+            };
             let Some(ipc) = &mut self.meow.ipc else {
                 return;
             };

@@ -14,5 +14,19 @@ tracing.workspace = true
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 tiny-skia = "0.11"
 libc = "0.2"
-smithay-client-toolkit = { version = "0.20", default-features = false, features = ["calloop"] }
+smithay-client-toolkit = { version = "0.20", default-features = false, features = ["calloop", "xkbcommon"] }
 wayland-protocols = { version = "0.32", features = ["client", "staging"] }
+# D-Bus services (UPower, logind, NetworkManager, BlueZ, the tray) run on
+# one thread with a small async executor.
+zbus = "5"
+libpulse-binding = "2"
+async-executor = "1"
+async-io = "2"
+async-channel = "2"
+futures-lite = "2"
+serde.workspace = true
+# Tray icons: SVG and PNG files from icon themes.
+resvg = { version = "0.45", default-features = false }
+image = { version = "0.25", default-features = false, features = ["png"] }
+# The launcher's fuzzy search.
+nucleo-matcher = "0.3"

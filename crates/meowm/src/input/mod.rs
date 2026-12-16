@@ -270,7 +270,7 @@ impl State {
                 let Some(sym) = keysym.raw_latin_sym_or_raw_current_sym() else {
                     return FilterResult::Forward;
                 };
-                if state.meow.region_picker.is_some() {
+                if state.meow.region_picker.is_some() || state.meow.share_picker.is_some() {
                     // Every key belongs to the picker while it is open.
                     state.meow.held_keys.0.insert(keycode, None);
                     return FilterResult::Intercept(Some(KeyAction::Picker(sym.raw())));
@@ -305,7 +305,9 @@ impl State {
             }
             Some(Some(KeyAction::ChangeVt(vt))) => self.backend.change_vt(vt),
             Some(Some(KeyAction::Picker(sym))) => {
-                self.region_picker_key(sym);
+                if !self.region_picker_key(sym) {
+                    self.share_picker_key(sym);
+                }
                 self.queue_redraw_all();
             }
             _ => {}
@@ -442,6 +444,9 @@ impl State {
         let under = if self.meow.region_picker.is_some() {
             self.region_picker_motion(pos);
             None
+        } else if self.meow.share_picker.is_some() {
+            self.share_picker_motion(pos);
+            None
         } else {
             self.meow.surface_under(pos)
         };
@@ -487,6 +492,11 @@ impl State {
 
         if self.meow.region_picker.is_some() {
             self.region_picker_button(button, state == ButtonState::Pressed);
+            self.queue_redraw_all();
+            return;
+        }
+        if self.meow.share_picker.is_some() {
+            self.share_picker_button(button, state == ButtonState::Pressed);
             self.queue_redraw_all();
             return;
         }

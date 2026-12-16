@@ -258,18 +258,7 @@ impl State {
         });
         self.meow.cursor_status = CursorImageStatus::Named(CursorIcon::Crosshair);
         // Nothing under the pointer gets its events meanwhile.
-        if let Some(pointer) = self.meow.seat.get_pointer() {
-            pointer.motion(
-                self,
-                None,
-                &smithay::input::pointer::MotionEvent {
-                    location: pointer.current_location(),
-                    serial: smithay::utils::SERIAL_COUNTER.next_serial(),
-                    time: 0,
-                },
-            );
-            pointer.frame(self);
-        }
+        self.pointer_to(None);
         self.queue_redraw_all();
     }
 
@@ -355,20 +344,12 @@ impl State {
         self.meow.cursor_status = CursorImageStatus::default_named();
         self.queue_redraw_all();
         // Give the pointer back to whatever is under it.
-        if let Some(pointer) = self.meow.seat.get_pointer() {
-            let pos = pointer.current_location();
-            let under = self.meow.surface_under(pos);
-            pointer.motion(
-                self,
-                under,
-                &smithay::input::pointer::MotionEvent {
-                    location: pos,
-                    serial: smithay::utils::SERIAL_COUNTER.next_serial(),
-                    time: 0,
-                },
-            );
-            pointer.frame(self);
-        }
+        let under = self
+            .meow
+            .seat
+            .get_pointer()
+            .and_then(|p| self.meow.surface_under(p.current_location()));
+        self.pointer_to(under);
 
         let Some((name, rect)) = region else {
             return;

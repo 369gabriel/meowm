@@ -26,7 +26,8 @@ use tracing::warn;
 
 use crate::{
     App,
-    model::{Look, Model, Msg, bar_view},
+    model::{Model, Msg},
+    views::{Look, bar_view},
 };
 
 pub struct Bar {
@@ -44,6 +45,8 @@ pub struct Bar {
     pub frame_pending: bool,
     pub scene: Scene<Msg>,
     pub hovered: Option<u64>,
+    /// Takes the keyboard (for a password prompt nobody clicked for).
+    keyboard: bool,
     pool: SlotPool,
     pixmap: Option<Pixmap>,
 }
@@ -101,9 +104,24 @@ impl Bar {
             frame_pending: false,
             scene: Scene::default(),
             hovered: None,
+            keyboard: false,
             pool,
             pixmap: None,
         })
+    }
+
+    /// Takes the keyboard while `on`, for a panel opened without a click
+    /// (and so without a grab).
+    pub fn set_keyboard(&mut self, on: bool) {
+        if self.keyboard != on {
+            self.keyboard = on;
+            self.layer.set_keyboard_interactivity(if on {
+                KeyboardInteractivity::Exclusive
+            } else {
+                KeyboardInteractivity::None
+            });
+            self.layer.commit();
+        }
     }
 
     pub fn scale(&self) -> f32 {
@@ -153,7 +171,14 @@ impl Bar {
                 None => return,
             },
         };
-        paint(pixmap, text, scale, shell.theme.background, &self.scene);
+        paint(
+            pixmap,
+            text,
+            scale,
+            shell.theme.background,
+            0.0,
+            &self.scene,
+        );
 
         let stride = pw as i32 * 4;
         let (buffer, canvas) =

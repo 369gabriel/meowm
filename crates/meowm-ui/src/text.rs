@@ -42,7 +42,7 @@ pub struct Text {
     shaped: HashMap<Key, Shaped>,
 }
 
-const CACHE_LIMIT: usize = 512;
+const CACHE_LIMIT: usize = 4096;
 
 impl Text {
     /// Loads the system fonts (tens of milliseconds, once).

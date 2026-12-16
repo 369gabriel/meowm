@@ -10,7 +10,7 @@ mod protocol;
 
 pub use action::{
     Action, Adjust, Direction, FocusTarget, LayoutKind, LayoutTarget, MediaCommand, MonitorTarget,
-    ParseActionError, ScreenshotTarget, WorkspaceTarget, split_command_line,
+    ParseActionError, ScreenshotTarget, ShellAction, WorkspaceTarget, split_command_line,
 };
 pub use protocol::{
     Event, EventKind, ModeInfo, OutputChange, OutputInfo, OutputState, Reply, Request, Response,

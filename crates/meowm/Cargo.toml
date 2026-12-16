@@ -8,6 +8,8 @@ license.workspace = true
 [dependencies]
 meowm-config.workspace = true
 meowm-ipc.workspace = true
+# Text for the screen-share picker.
+meowm-ui = { path = "../meowm-ui" }
 serde.workspace = true
 serde_json.workspace = true
 tracing.workspace = true

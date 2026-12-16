@@ -1,15 +1,37 @@
-//! What the bar shows: the compositor's state (from IPC events) and the
-//! views built from it, one bar per monitor.
+//! What the shell knows: the compositor's state (from IPC events), the
+//! system services' state (from D-Bus), and what the panels are showing.
 
-use meowm_config::{
-    Color, Config,
-    shell::{Module, Shell},
-};
+use std::{sync::Arc, time::Instant};
+
+use meowm_config::shell::PowerAction;
 use meowm_ipc::{Event, OutputInfo, WindowInfo, WorkspaceInfo};
-use meowm_ui::{Button, Node, TextStyle};
 
-/// What clicking or scrolling on a bar does.
-#[derive(Debug, Clone, PartialEq, Eq)]
+use crate::services::{
+    apps::DesktopApp,
+    audio::{Audio, AudioCommand},
+    bluetooth::{Bluetooth, BtPrompt},
+    network::{Network, Prompt},
+    notifications::Notification,
+    power::{Battery, Capabilities, Profiles},
+    tray::{MenuItem, TrayItem},
+};
+
+/// Which panel.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PanelKind {
+    Network,
+    Bluetooth,
+    Audio,
+    Battery,
+    Power,
+    /// A tray icon's menu.
+    Tray,
+    /// The notification center.
+    Notifications,
+}
+
+/// What clicking, scrolling or typing does.
+#[derive(Debug, Clone, PartialEq)]
 pub enum Msg {
     Workspace {
         output: String,
@@ -24,6 +46,137 @@ pub enum Msg {
         output: String,
         forward: bool,
     },
+    /// Opens a panel under the clicked button (or closes it, if open).
+    Panel(PanelKind),
+    SetProfile(String),
+    /// A power menu entry: runs it, or asks first.
+    Power(PowerAction),
+    /// Runs the power action being asked about.
+    Confirm,
+    Cancel,
+    Audio(AudioCommand),
+    /// The speaker's volume one step up or down (scrolling on the bar).
+    VolumeStep {
+        up: bool,
+    },
+    /// Turns Wi-Fi on or off.
+    Wifi(bool),
+    /// Joins a Wi-Fi network, asking for its password first if needed.
+    Join(String),
+    Disconnect,
+    /// The password typed in.
+    Submit,
+    CancelPrompt,
+    /// A click on the (only) text field.
+    FocusField,
+    BtPower(bool),
+    /// Connects a device, pairing it first if needed.
+    BtConnect(String),
+    BtDisconnect(String),
+    BtForget(String),
+    /// Yes or no to a pairing question.
+    BtAnswer(bool),
+    /// A tray icon's own action.
+    TrayClick(String),
+    /// Opens a tray icon's menu under it (or closes it, if open).
+    TrayMenu(String),
+    TrayScroll {
+        key: String,
+        up: bool,
+    },
+    /// An entry of the open tray menu: runs it, or opens its submenu.
+    TrayMenuEntry(i32),
+    /// Back from a submenu.
+    TrayMenuBack,
+    /// A click on a notification: its default action, or it leaves the
+    /// screen (staying in the center).
+    NoteClick(u32),
+    /// One of its buttons.
+    NoteAction {
+        id: u32,
+        action: String,
+    },
+    /// Its close button: gone, from the center too.
+    NoteDismiss(u32),
+    ClearNotes,
+    DoNotDisturb(bool),
+    /// Scrolling the notification center's list.
+    CenterScroll {
+        down: bool,
+    },
+    /// Starts the app at this index of `Model::apps`.
+    Launch(usize),
+    /// Scrolling the launcher's results.
+    LauncherScroll {
+        down: bool,
+    },
+}
+
+/// A notification the shell holds.
+#[derive(Debug, Clone)]
+pub struct Note {
+    pub n: Notification,
+    /// Shown as a popup.
+    pub popup: bool,
+    /// When the popup goes (`None`: when closed).
+    pub deadline: Option<Instant>,
+    /// The center was open since it came.
+    pub seen: bool,
+}
+
+/// The open launcher.
+#[derive(Debug, Clone, Default)]
+pub struct LauncherState {
+    pub query: String,
+    /// Indices into `Model::apps`, best first.
+    pub results: Vec<usize>,
+    /// Index into `results`.
+    pub selected: usize,
+    /// The first result shown.
+    pub offset: usize,
+}
+
+impl LauncherState {
+    /// Moves the selection by `delta`, keeping it in the `rows` shown.
+    pub fn step(&mut self, delta: isize, rows: usize) {
+        let n = self.results.len();
+        if n == 0 {
+            return;
+        }
+        self.selected = (self.selected as isize + delta).rem_euclid(n as isize) as usize;
+        self.show_selected(rows);
+    }
+
+    /// Scrolls so the selection shows.
+    pub fn show_selected(&mut self, rows: usize) {
+        let rows = rows.max(1);
+        if self.selected < self.offset {
+            self.offset = self.selected;
+        } else if self.selected >= self.offset + rows {
+            self.offset = self.selected + 1 - rows;
+        }
+    }
+
+    /// Scrolls the list by `delta` rows.
+    pub fn scroll(&mut self, delta: isize, rows: usize) {
+        let max = self.results.len().saturating_sub(rows.max(1));
+        self.offset = (self.offset as isize + delta).clamp(0, max as isize) as usize;
+        self.selected = self
+            .selected
+            .clamp(self.offset, self.offset + rows.max(1) - 1);
+    }
+}
+
+/// The tray menu being shown.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TrayMenuState {
+    /// The tray item's key.
+    pub key: String,
+    pub menu: Option<MenuItem>,
+    /// The app answered (`menu` stays `None` if it couldn't be read).
+    pub loaded: bool,
+    /// Submenus opened, by entry id.
+    pub path: Vec<i32>,
 }
 
 #[derive(Default)]
@@ -34,6 +187,32 @@ pub struct Model {
     pub config_generation: Option<u64>,
     /// The clock's text, updated by its timer.
     pub clock: String,
+
+    pub battery: Option<Battery>,
+    pub profiles: Option<Profiles>,
+    pub power: Capabilities,
+    /// The power action waiting for confirmation.
+    pub confirm: Option<PowerAction>,
+    pub audio: Option<Audio>,
+    pub network: Option<Network>,
+    /// NetworkManager asking for a password.
+    pub prompt: Option<Prompt>,
+    /// The network the user is typing a password for.
+    pub asking: Option<String>,
+    /// What is typed in the password field (or a Bluetooth PIN).
+    pub password: String,
+    pub bluetooth: Option<Bluetooth>,
+    pub bt_prompt: Option<BtPrompt>,
+    pub tray: Vec<TrayItem>,
+    pub tray_menu: Option<TrayMenuState>,
+    /// Notifications, newest first.
+    pub notes: Vec<Note>,
+    pub do_not_disturb: bool,
+    /// The first notification the center shows.
+    pub center_offset: usize,
+    /// Installed apps, by name.
+    pub apps: Arc<Vec<DesktopApp>>,
+    pub launcher: Option<LauncherState>,
 }
 
 impl Model {
@@ -46,6 +225,7 @@ impl Model {
             Event::Focus(_) => return false,
             Event::Outputs(o) => self.outputs = o,
             Event::Config(n) => self.config_generation = Some(n),
+            Event::Shell(_) => return false,
         }
         true
     }
@@ -58,13 +238,18 @@ impl Model {
             .map(|o| o.description.as_str())
     }
 
-    fn active_workspace(&self, output: &str) -> Option<&WorkspaceInfo> {
+    pub fn active_workspace(&self, output: &str) -> Option<&WorkspaceInfo> {
         self.workspaces
             .iter()
             .find(|w| w.output == output && w.active)
     }
 
-    fn monitor_focused(&self, output: &str) -> bool {
+    /// Notifications come since the center was last opened.
+    pub fn unread(&self) -> usize {
+        self.notes.iter().filter(|n| !n.seen).count()
+    }
+
+    pub fn monitor_focused(&self, output: &str) -> bool {
         self.workspaces
             .iter()
             .any(|w| w.output == output && w.focused)
@@ -80,192 +265,11 @@ impl Model {
     }
 }
 
-/// Colors and sizes for building views.
-pub struct Look {
-    pub text: TextStyle,
-    pub fg: Color,
-    pub dim: Color,
-    pub accent: Color,
-    pub hover: Color,
-    pub radius: f32,
-}
-
-impl Look {
-    pub fn new(config: &Config) -> Self {
-        let t = &config.shell.theme;
-        Self {
-            text: TextStyle {
-                size: config.shell.font_size,
-                bold: false,
-                color: t.foreground,
-            },
-            fg: t.foreground,
-            dim: t.dim,
-            accent: t.accent.unwrap_or(config.decoration.border.active),
-            hover: t.hover,
-            radius: t.radius,
-        }
-    }
-
-    fn style(&self, color: Color, bold: bool) -> TextStyle {
-        TextStyle {
-            color,
-            bold,
-            ..self.text
-        }
-    }
-}
-
-/// Short marks for layouts, as tiling window managers write them.
-pub fn layout_symbol(layout: &str) -> &str {
-    match layout {
-        "master-stack" => "[]=",
-        "monocle" => "[M]",
-        "grid" => "###",
-        "centered-master" => "|M|",
-        other => other,
-    }
-}
-
-fn key(module: u64, n: u64) -> u64 {
-    (module << 32) | n
-}
-
-/// The three sections of `output`'s bar.
-pub fn bar_view(model: &Model, shell: &Shell, look: &Look, output: &str) -> [Node<Msg>; 3] {
-    let section = |modules: &[Module]| {
-        Node::row(
-            modules
-                .iter()
-                .map(|m| module_view(model, shell, look, output, *m))
-                .collect(),
-            shell.bar.spacing as f32,
-        )
-    };
-    [
-        section(&shell.bar.left),
-        section(&shell.bar.center),
-        section(&shell.bar.right),
-    ]
-}
-
-fn module_view(
-    model: &Model,
-    shell: &Shell,
-    look: &Look,
-    output: &str,
-    module: Module,
-) -> Node<Msg> {
-    let focused = model.monitor_focused(output);
-    match module {
-        Module::Workspaces => {
-            let mut shown: Vec<&WorkspaceInfo> = model
-                .workspaces
-                .iter()
-                .filter(|w| {
-                    w.output == output && (w.active || w.windows > 0 || shell.workspaces.show_empty)
-                })
-                .collect();
-            shown.sort_by_key(|w| w.id);
-            let buttons = shown
-                .into_iter()
-                .map(|w| {
-                    let color = if w.active || w.windows > 0 {
-                        look.fg
-                    } else {
-                        look.dim
-                    };
-                    Node::Button(Box::new(Button {
-                        child: Node::label(w.id.to_string(), look.style(color, w.active)),
-                        key: key(1, u64::from(w.id)),
-                        on_click: Some(Msg::Workspace {
-                            output: output.into(),
-                            id: w.id,
-                        }),
-                        on_scroll: Some(scroll(output)),
-                        padding: 6.0,
-                        min_width: shell.font_size * 1.8,
-                        background: None,
-                        hover: Some(look.hover),
-                        indicator: w
-                            .active
-                            .then_some(if focused { look.accent } else { look.dim }),
-                        radius: look.radius,
-                    }))
-                })
-                .collect();
-            Node::row(buttons, 2.0)
-        }
-        Module::Layout => {
-            let Some(ws) = model.active_workspace(output) else {
-                return Node::row(Vec::new(), 0.0);
-            };
-            Node::Button(Box::new(Button {
-                child: Node::label(layout_symbol(&ws.layout), look.style(look.dim, false)),
-                key: key(2, 0),
-                on_click: Some(Msg::NextLayout {
-                    output: output.into(),
-                    forward: true,
-                }),
-                on_scroll: Some((
-                    Msg::NextLayout {
-                        output: output.into(),
-                        forward: false,
-                    },
-                    Msg::NextLayout {
-                        output: output.into(),
-                        forward: true,
-                    },
-                )),
-                padding: 6.0,
-                min_width: 0.0,
-                background: None,
-                hover: Some(look.hover),
-                indicator: None,
-                radius: look.radius,
-            }))
-        }
-        Module::Title => {
-            let title = model.title(output).unwrap_or_default();
-            let title = cut(title, shell.title.max_length);
-            let color = if focused { look.fg } else { look.dim };
-            Node::shrinking(title, look.style(color, false))
-        }
-        Module::Clock => Node::label(model.clock.clone(), look.style(look.fg, false)),
-    }
-}
-
-fn scroll(output: &str) -> (Msg, Msg) {
-    (
-        Msg::StepWorkspace {
-            output: output.into(),
-            next: false,
-        },
-        Msg::StepWorkspace {
-            output: output.into(),
-            next: true,
-        },
-    )
-}
-
-/// At most `max` characters, with an ellipsis when cut. Newlines become
-/// spaces.
-pub fn cut(s: &str, max: usize) -> String {
-    let s = s.replace(['\n', '\r', '\t'], " ");
-    if s.chars().count() <= max {
-        return s;
-    }
-    let mut out: String = s.chars().take(max.saturating_sub(1)).collect();
-    out.truncate(out.trim_end().len());
-    out.push('…');
-    out
-}
-
 #[cfg(test)]
-mod tests {
-    use super::*;
+pub mod tests_support {
+    use meowm_ipc::WorkspaceInfo;
 
-    fn ws(output: &str, id: u8, active: bool, focused: bool, windows: usize) -> WorkspaceInfo {
+    pub fn ws(output: &str, id: u8, active: bool, focused: bool, windows: usize) -> WorkspaceInfo {
         WorkspaceInfo {
             output: output.into(),
             id,
@@ -276,9 +280,31 @@ mod tests {
             focused_window: (windows > 0).then_some(u64::from(id) * 10),
         }
     }
+}
 
-    fn win(id: u64, title: &str) -> WindowInfo {
-        WindowInfo {
+#[cfg(test)]
+mod tests {
+    use super::{tests_support::ws, *};
+
+    #[test]
+    fn launcher_selection_stays_in_view() {
+        let mut l = LauncherState {
+            results: (0..10).collect(),
+            ..LauncherState::default()
+        };
+        l.step(1, 3);
+        l.step(1, 3);
+        l.step(1, 3);
+        assert_eq!((l.selected, l.offset), (3, 1));
+        l.step(-4, 3);
+        assert_eq!((l.selected, l.offset), (9, 7));
+        l.scroll(-10, 3);
+        assert_eq!((l.selected, l.offset), (2, 0));
+    }
+
+    #[test]
+    fn title_follows_each_monitor() {
+        let win = |id, title: &str| WindowInfo {
             id,
             app_id: Some("app".into()),
             title: Some(title.into()),
@@ -291,75 +317,13 @@ mod tests {
             y: 0,
             width: 1,
             height: 1,
-        }
-    }
-
-    fn model() -> Model {
-        Model {
-            workspaces: vec![
-                ws("DP-1", 1, true, true, 1),
-                ws("DP-1", 2, false, false, 0),
-                ws("DP-1", 3, false, false, 2),
-                ws("eDP-1", 1, true, false, 0),
-            ],
-            windows: vec![win(10, "kitty"), win(30, "firefox")],
+        };
+        let m = Model {
+            workspaces: vec![ws("DP-1", 1, true, true, 1), ws("eDP-1", 1, true, false, 0)],
+            windows: vec![win(10, "kitty")],
             ..Model::default()
-        }
-    }
-
-    fn buttons(node: &Node<Msg>) -> Vec<(String, Option<Msg>)> {
-        let mut out = Vec::new();
-        fn walk(n: &Node<Msg>, out: &mut Vec<(String, Option<Msg>)>) {
-            match n {
-                Node::Row(r) => r.children.iter().for_each(|c| walk(c, out)),
-                Node::Button(b) => {
-                    if let Node::Label(l) = &b.child {
-                        out.push((l.text.clone(), b.on_click.clone()));
-                    }
-                }
-                Node::Label(_) => {}
-            }
-        }
-        walk(node, &mut out);
-        out
-    }
-
-    #[test]
-    fn workspaces_hide_empty_ones_but_the_active() {
-        let cfg = Config::default();
-        let look = Look::new(&cfg);
-        let m = model();
-        let node = module_view(&m, &cfg.shell, &look, "DP-1", Module::Workspaces);
-        let labels: Vec<String> = buttons(&node).into_iter().map(|b| b.0).collect();
-        assert_eq!(labels, ["1", "3"]);
-        let node = module_view(&m, &cfg.shell, &look, "eDP-1", Module::Workspaces);
-        assert_eq!(
-            buttons(&node),
-            [(
-                "1".into(),
-                Some(Msg::Workspace {
-                    output: "eDP-1".into(),
-                    id: 1
-                })
-            )]
-        );
-        let mut shell = cfg.shell.clone();
-        shell.workspaces.show_empty = true;
-        let node = module_view(&m, &shell, &look, "DP-1", Module::Workspaces);
-        assert_eq!(buttons(&node).len(), 3);
-    }
-
-    #[test]
-    fn title_follows_each_monitor() {
-        let m = model();
+        };
         assert_eq!(m.title("DP-1"), Some("kitty"));
         assert_eq!(m.title("eDP-1"), None);
-    }
-
-    #[test]
-    fn titles_are_cut() {
-        assert_eq!(cut("hello", 10), "hello");
-        assert_eq!(cut("hello world", 7), "hello…");
-        assert_eq!(cut("a\nb", 5), "a b");
     }
 }

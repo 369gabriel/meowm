@@ -27,6 +27,10 @@ pub enum Request {
         change: OutputChange,
     },
     Subscribe(Vec<EventKind>),
+    /// Asks the user to pick a monitor (to share): answered with
+    /// [`Reply::Picked`] once they do. Send nothing else on the connection
+    /// until then.
+    PickOutput,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -55,10 +59,23 @@ pub enum EventKind {
     Focus,
     Outputs,
     Config,
+    /// Bindings for the shell (open the launcher...). Not state: only sent
+    /// when they happen.
+    Shell,
 }
 
 impl EventKind {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
+        Self::Workspaces,
+        Self::Windows,
+        Self::Focus,
+        Self::Outputs,
+        Self::Config,
+        Self::Shell,
+    ];
+
+    /// The kinds that describe state, sent again whenever it changes.
+    pub const STATE: [Self; 5] = [
         Self::Workspaces,
         Self::Windows,
         Self::Focus,
@@ -73,6 +90,7 @@ impl EventKind {
             "focus" => Self::Focus,
             "outputs" => Self::Outputs,
             "config" => Self::Config,
+            "shell" => Self::Shell,
             _ => return None,
         })
     }
@@ -87,6 +105,8 @@ pub enum Reply {
     Workspaces(Vec<WorkspaceInfo>),
     Windows(Vec<WindowInfo>),
     FocusedWindow(Option<WindowInfo>),
+    /// The monitor picked, or `None` when cancelled.
+    Picked(Option<String>),
 }
 
 /// The answer to one request: `{"Ok": reply}` or `{"Err": "message"}`.
@@ -103,6 +123,8 @@ pub enum Event {
     /// The config file was (re)loaded; the number goes up each time. Its
     /// path is in `$MEOWM_CONFIG` for programs meowm starts.
     Config(u64),
+    /// A binding asked meowm-shell to do something.
+    Shell(crate::ShellAction),
 }
 
 impl Event {
@@ -113,6 +135,7 @@ impl Event {
             Self::Focus(_) => EventKind::Focus,
             Self::Outputs(_) => EventKind::Outputs,
             Self::Config(_) => EventKind::Config,
+            Self::Shell(_) => EventKind::Shell,
         }
     }
 }

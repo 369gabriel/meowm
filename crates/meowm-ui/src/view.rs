@@ -1,33 +1,120 @@
-//! Views: a small tree of labels, rows and buttons, rebuilt from the
-//! shell's state whenever it changes, then laid out into a [`Scene`]: what
-//! to paint and where the clickable regions are.
+//! Views: a small tree of widgets, rebuilt from the shell's state whenever
+//! it changes, then laid out into a [`Scene`]: what to paint and where the
+//! interactive regions are.
 //!
-//! Layout is one line high (bars, list rows): widths come from the text,
-//! heights from the line. Labels marked `shrink` give up width, with an
-//! ellipsis, when a line doesn't fit.
+//! Layout is rows and columns. Every node has a natural size (from its
+//! text, icon or fixed size). A row gives its leftover width to flexible
+//! children ([`Node::Fill`], sliders, text fields) and, when too narrow,
+//! cuts labels with an ellipsis. A column stretches children to its width.
+//! Sizes in nodes are logical pixels; the scene is in physical pixels.
+
+use std::rc::Rc;
 
 use meowm_config::Color;
 use tiny_skia::{FillRule, Paint, PathBuilder, Pixmap, Transform};
 
-use crate::text::{Text, TextStyle};
+use crate::{
+    icons::{self, Icon},
+    image::Image,
+    text::{Text, TextStyle},
+};
 
 pub enum Node<M> {
     Label(Label),
-    Row(Row<M>),
+    /// Text wrapped at word boundaries.
+    Paragraph(Paragraph),
+    Icon {
+        icon: Icon,
+        size: f32,
+        color: Color,
+    },
+    /// A picture fitted in a `size` square.
+    Image {
+        image: Image,
+        size: f32,
+    },
+    Row(Stack<M>),
+    Column(Stack<M>),
     Button(Box<Button<M>>),
+    Toggle(Toggle<M>),
+    Slider(Slider<M>),
+    Field(Field<M>),
+    /// Fixed space.
+    Space(f32, f32),
+    /// Takes the leftover space in a row or column.
+    Fill,
+    /// A thin line across a column.
+    Separator(Color),
 }
 
 pub struct Label {
     pub text: String,
     pub style: TextStyle,
-    /// May be cut to fit.
+    /// Gives up width first when a row is too narrow.
     pub shrink: bool,
 }
 
-pub struct Row<M> {
+/// Text wrapped to `width` logical pixels, at most `max_lines` lines (the
+/// last one ends with an ellipsis if cut). Newlines start new lines.
+pub struct Paragraph {
+    pub text: String,
+    pub style: TextStyle,
+    pub width: f32,
+    pub max_lines: usize,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Align {
+    Start,
+    #[default]
+    Center,
+    End,
+}
+
+pub struct Stack<M> {
     pub children: Vec<Node<M>>,
-    /// Logical pixels between children (empty ones take no space).
     pub spacing: f32,
+    /// Top, right, bottom, left.
+    pub padding: [f32; 4],
+    pub background: Option<Color>,
+    pub radius: f32,
+    /// Cross axis: rows center children vertically; columns stretch them
+    /// (`Align::Center` there centers them instead).
+    pub align: Align,
+}
+
+impl<M> Stack<M> {
+    pub fn new(children: Vec<Node<M>>, spacing: f32) -> Self {
+        Self {
+            children,
+            spacing,
+            padding: [0.0; 4],
+            background: None,
+            radius: 0.0,
+            align: Align::Center,
+        }
+    }
+
+    pub fn padding(mut self, p: f32) -> Self {
+        self.padding = [p; 4];
+        self
+    }
+
+    pub fn padding_xy(mut self, x: f32, y: f32) -> Self {
+        self.padding = [y, x, y, x];
+        self
+    }
+
+    pub fn background(mut self, color: Color, radius: f32) -> Self {
+        self.background = Some(color);
+        self.radius = radius;
+        self
+    }
+
+    pub fn align(mut self, align: Align) -> Self {
+        self.align = align;
+        self
+    }
 }
 
 pub struct Button<M> {
@@ -35,16 +122,79 @@ pub struct Button<M> {
     /// Identifies the button across rebuilds, for hover.
     pub key: u64,
     pub on_click: Option<M>,
+    /// Right click.
+    pub on_secondary: Option<M>,
     /// Scrolling up, and down.
     pub on_scroll: Option<(M, M)>,
-    /// Logical pixels left and right of the child.
-    pub padding: f32,
+    /// Logical pixels around the child: horizontal, vertical.
+    pub padding: (f32, f32),
     pub min_width: f32,
+    pub min_height: f32,
     pub background: Option<Color>,
     pub hover: Option<Color>,
     /// A short bar under the child (the active workspace).
     pub indicator: Option<Color>,
     pub radius: f32,
+    /// Where the child sits: `Start` lets it take the whole width (list
+    /// rows), `Center` centers it.
+    pub align: Align,
+}
+
+impl<M> Button<M> {
+    pub fn new(child: Node<M>, key: u64) -> Self {
+        Self {
+            child,
+            key,
+            on_click: None,
+            on_secondary: None,
+            on_scroll: None,
+            padding: (6.0, 4.0),
+            min_width: 0.0,
+            min_height: 0.0,
+            background: None,
+            hover: None,
+            indicator: None,
+            radius: 0.0,
+            align: Align::Center,
+        }
+    }
+}
+
+pub struct Toggle<M> {
+    pub on: bool,
+    pub key: u64,
+    pub on_click: M,
+    pub accent: Color,
+    pub off: Color,
+    pub knob: Color,
+}
+
+pub struct Slider<M> {
+    /// 0.0..=1.0.
+    pub value: f32,
+    pub key: u64,
+    /// The message for a new value (while dragging, or scrolling).
+    pub on_change: Rc<dyn Fn(f32) -> M>,
+    pub accent: Color,
+    pub track: Color,
+    pub min_width: f32,
+}
+
+pub struct Field<M> {
+    pub text: String,
+    pub placeholder: String,
+    /// Shows dots instead of the text.
+    pub password: bool,
+    pub focused: bool,
+    pub key: u64,
+    /// Clicking it.
+    pub on_focus: M,
+    pub style: TextStyle,
+    pub placeholder_color: Color,
+    pub background: Color,
+    pub accent: Color,
+    pub radius: f32,
+    pub min_width: f32,
 }
 
 impl<M> Node<M> {
@@ -56,7 +206,22 @@ impl<M> Node<M> {
         })
     }
 
-    /// A label that may be cut to fit.
+    /// `text` wrapped to `width` logical pixels, at most `max_lines` lines.
+    pub fn paragraph(
+        text: impl Into<String>,
+        style: TextStyle,
+        width: f32,
+        max_lines: usize,
+    ) -> Self {
+        Self::Paragraph(Paragraph {
+            text: text.into(),
+            style,
+            width,
+            max_lines,
+        })
+    }
+
+    /// A label that gives up width first.
     pub fn shrinking(text: impl Into<String>, style: TextStyle) -> Self {
         Self::Label(Label {
             text: text.into(),
@@ -65,8 +230,40 @@ impl<M> Node<M> {
         })
     }
 
+    pub fn icon(icon: Icon, size: f32, color: Color) -> Self {
+        Self::Icon { icon, size, color }
+    }
+
+    pub fn image(image: Image, size: f32) -> Self {
+        Self::Image { image, size }
+    }
+
     pub fn row(children: Vec<Node<M>>, spacing: f32) -> Self {
-        Self::Row(Row { children, spacing })
+        Self::Row(Stack::new(children, spacing))
+    }
+
+    pub fn column(children: Vec<Node<M>>, spacing: f32) -> Self {
+        Self::Column(Stack::new(children, spacing).align(Align::Start))
+    }
+
+    pub fn button(b: Button<M>) -> Self {
+        Self::Button(Box::new(b))
+    }
+
+    fn flexible(&self) -> bool {
+        matches!(self, Self::Fill | Self::Slider(_) | Self::Field(_))
+    }
+
+    /// Empty children take no spacing.
+    fn is_empty_row(&self) -> bool {
+        match self {
+            Self::Row(s) | Self::Column(s) => {
+                s.children.is_empty() && s.padding == [0.0; 4] && s.background.is_none()
+            }
+            Self::Label(l) => l.text.is_empty(),
+            Self::Paragraph(p) => p.text.trim().is_empty() || p.max_lines == 0,
+            _ => false,
+        }
     }
 }
 
@@ -96,7 +293,7 @@ impl Fonts for Scaled<'_> {
 }
 
 /// Physical pixels.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct Rect {
     pub x: f32,
     pub y: f32,
@@ -107,6 +304,15 @@ pub struct Rect {
 impl Rect {
     pub fn contains(&self, x: f32, y: f32) -> bool {
         x >= self.x && x < self.x + self.w && y >= self.y && y < self.y + self.h
+    }
+
+    fn inset(&self, [t, r, b, l]: [f32; 4]) -> Rect {
+        Rect {
+            x: self.x + l,
+            y: self.y + t,
+            w: (self.w - l - r).max(0.0),
+            h: (self.h - t - b).max(0.0),
+        }
     }
 }
 
@@ -125,18 +331,47 @@ pub enum Op {
         /// Never drawn past this x.
         clip_right: f32,
     },
+    Icon {
+        rect: Rect,
+        icon: Icon,
+        color: Color,
+    },
+    Image {
+        rect: Rect,
+        image: Image,
+    },
+    /// A line `width` wide just inside `rect`'s edge.
+    Border {
+        rect: Rect,
+        color: Color,
+        radius: f32,
+        width: f32,
+    },
 }
 
 pub struct Region<M> {
     pub rect: Rect,
     pub key: u64,
     pub on_click: Option<M>,
+    pub on_secondary: Option<M>,
     pub on_scroll: Option<(M, M)>,
+    /// Sliders: the message for a pointer x (physical) on this region.
+    pub on_drag: Option<Rc<dyn Fn(f32) -> M>>,
+}
+
+impl<M> Region<M> {
+    /// The drag message at pointer x.
+    pub fn drag(&self, x: f32) -> Option<M> {
+        let f = self.on_drag.as_ref()?;
+        Some(f(((x - self.rect.x) / self.rect.w.max(1.0)).clamp(0.0, 1.0)))
+    }
 }
 
 pub struct Scene<M> {
     pub ops: Vec<Op>,
     pub regions: Vec<Region<M>>,
+    /// The laid out size.
+    pub size: (f32, f32),
 }
 
 impl<M> Default for Scene<M> {
@@ -144,6 +379,7 @@ impl<M> Default for Scene<M> {
         Self {
             ops: Vec::new(),
             regions: Vec::new(),
+            size: (0.0, 0.0),
         }
     }
 }
@@ -152,133 +388,300 @@ impl<M> Scene<M> {
     pub fn region_at(&self, x: f32, y: f32) -> Option<&Region<M>> {
         self.regions.iter().rev().find(|r| r.rect.contains(x, y))
     }
+
+    pub fn region(&self, key: u64) -> Option<&Region<M>> {
+        self.regions.iter().find(|r| r.key == key)
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+struct Size {
+    w: f32,
+    h: f32,
+    /// Width labels could give up.
+    shrink: f32,
 }
 
 struct Ctx<'a, F> {
     fonts: &'a mut F,
     scale: f32,
-    height: f32,
     hovered: Option<u64>,
 }
 
 impl<F: Fonts> Ctx<'_, F> {
-    /// Natural width, and how much of it labels could give up.
-    fn measure<M>(&mut self, node: &Node<M>) -> (f32, f32) {
+    fn s(&self, v: f32) -> f32 {
+        v * self.scale
+    }
+
+    fn pad(&self, p: [f32; 4]) -> [f32; 4] {
+        p.map(|v| (v * self.scale).round())
+    }
+
+    fn measure<M>(&mut self, node: &Node<M>) -> Size {
         match node {
+            Node::Paragraph(p) => {
+                let lines = wrap(self.fonts, &p.text, p.style, self.s(p.width), p.max_lines);
+                Size {
+                    w: self.s(p.width).round(),
+                    h: self.fonts.line_height(p.style) * lines.len() as f32,
+                    shrink: 0.0,
+                }
+            }
             Node::Label(l) => {
                 let w = self.fonts.width(&l.text, l.style);
-                (w, if l.shrink { w } else { 0.0 })
+                let h = self.fonts.line_height(l.style);
+                Size {
+                    w,
+                    h,
+                    shrink: if l.shrink { w } else { 0.0 },
+                }
             }
-            Node::Row(r) => {
-                let (mut w, mut s, mut n) = (0.0, 0.0, 0);
-                for child in &r.children {
-                    let (cw, cs) = self.measure(child);
-                    if cw > 0.0 {
-                        w += cw;
-                        s += cs;
-                        n += 1;
+            Node::Icon { size, .. } | Node::Image { size, .. } => {
+                let v = self.s(*size).round();
+                Size {
+                    w: v,
+                    h: v,
+                    shrink: 0.0,
+                }
+            }
+            Node::Row(st) | Node::Column(st) => {
+                let row = matches!(node, Node::Row(_));
+                let (mut main, mut cross, mut shrink, mut n) = (0.0f32, 0.0f32, 0.0, 0);
+                for child in &st.children {
+                    if child.is_empty_row() {
+                        continue;
+                    }
+                    let c = self.measure(child);
+                    n += 1;
+                    if row {
+                        main += c.w;
+                        cross = cross.max(c.h);
+                        shrink += c.shrink;
+                    } else {
+                        main += c.h;
+                        cross = cross.max(c.w);
+                        shrink = f32::max(shrink, c.shrink);
                     }
                 }
                 if n > 1 {
-                    w += r.spacing * self.scale * (n - 1) as f32;
+                    main += self.s(st.spacing) * (n - 1) as f32;
                 }
-                (w, s)
+                let [t, r, b, l] = self.pad(st.padding);
+                if row {
+                    Size {
+                        w: main + l + r,
+                        h: cross + t + b,
+                        shrink,
+                    }
+                } else {
+                    Size {
+                        w: cross + l + r,
+                        h: main + t + b,
+                        shrink,
+                    }
+                }
             }
             Node::Button(b) => {
-                let (cw, cs) = self.measure(&b.child);
-                let pad = 2.0 * b.padding * self.scale;
-                let min = b.min_width * self.scale;
-                ((cw + pad).max(min), cs)
+                let c = self.measure(&b.child);
+                let (px, py) = (self.s(b.padding.0).round(), self.s(b.padding.1).round());
+                Size {
+                    w: (c.w + 2.0 * px).max(self.s(b.min_width)),
+                    h: (c.h + 2.0 * py).max(self.s(b.min_height)),
+                    shrink: c.shrink,
+                }
             }
+            Node::Toggle(_) => Size {
+                w: self.s(38.0).round(),
+                h: self.s(22.0).round(),
+                shrink: 0.0,
+            },
+            Node::Slider(sl) => Size {
+                w: self.s(sl.min_width),
+                h: self.s(22.0).round(),
+                shrink: 0.0,
+            },
+            Node::Field(f) => Size {
+                w: self.s(f.min_width),
+                h: (self.fonts.line_height(f.style) + self.s(14.0)).round(),
+                shrink: 0.0,
+            },
+            Node::Space(w, h) => Size {
+                w: self.s(*w),
+                h: self.s(*h),
+                shrink: 0.0,
+            },
+            Node::Fill => Size::default(),
+            Node::Separator(_) => Size {
+                w: 0.0,
+                h: self.s(1.0).round().max(1.0),
+                shrink: 0.0,
+            },
         }
     }
 
-    /// Places `node` at `x`, taking up to `*cut` pixels away from shrinking
-    /// labels (and lowering `*cut` by what was taken). Returns the width
-    /// used.
-    fn place<M: Clone>(
-        &mut self,
-        node: &Node<M>,
-        x: f32,
-        cut: &mut f32,
-        scene: &mut Scene<M>,
-    ) -> f32 {
+    /// Lays `node` out in `rect`.
+    fn place<M: Clone>(&mut self, node: &Node<M>, rect: Rect, scene: &mut Scene<M>) {
         match node {
-            Node::Label(l) => {
-                let mut text = l.text.clone();
-                let mut w = self.fonts.width(&text, l.style);
-                if l.shrink && *cut > 0.0 && w > 0.0 {
-                    let max = (w - *cut).max(0.0);
-                    text = self.fonts.ellipsize(&text, l.style, max);
-                    let new = self.fonts.width(&text, l.style);
-                    *cut -= w - new;
-                    w = new;
-                }
-                if w > 0.0 {
-                    let lh = self.fonts.line_height(l.style);
+            Node::Paragraph(p) => {
+                let lh = self.fonts.line_height(p.style);
+                let width = self.s(p.width).min(rect.w);
+                let lines = wrap(self.fonts, &p.text, p.style, width, p.max_lines);
+                for (i, text) in lines.into_iter().enumerate() {
                     scene.ops.push(Op::Text {
-                        x,
-                        y: ((self.height - lh) / 2.0).round(),
+                        x: rect.x,
+                        y: (rect.y + lh * i as f32).round(),
+                        text,
+                        style: p.style,
+                        clip_right: rect.x + rect.w + 1.0,
+                    });
+                }
+            }
+            Node::Label(l) => {
+                let lh = self.fonts.line_height(l.style);
+                let mut text = l.text.clone();
+                let w = self.fonts.width(&text, l.style);
+                if w > rect.w + 0.5 {
+                    text = self.fonts.ellipsize(&text, l.style, rect.w);
+                }
+                if !text.is_empty() {
+                    scene.ops.push(Op::Text {
+                        x: rect.x,
+                        y: (rect.y + (rect.h - lh) / 2.0).round(),
                         text,
                         style: l.style,
-                        clip_right: x + w + 1.0,
+                        clip_right: rect.x + rect.w + 1.0,
                     });
                 }
-                w
             }
-            Node::Row(r) => {
-                let mut cx = x;
-                let mut first = true;
-                for child in &r.children {
-                    if self.measure(child).0 <= 0.0 {
-                        continue;
+            Node::Icon { icon, size, color } => {
+                let v = self.s(*size).round();
+                scene.ops.push(Op::Icon {
+                    rect: Rect {
+                        x: (rect.x + (rect.w - v) / 2.0).round(),
+                        y: (rect.y + (rect.h - v) / 2.0).round(),
+                        w: v,
+                        h: v,
+                    },
+                    icon: *icon,
+                    color: *color,
+                });
+            }
+            Node::Image { image, size } => {
+                let v = self.s(*size).round();
+                scene.ops.push(Op::Image {
+                    rect: Rect {
+                        x: (rect.x + (rect.w - v) / 2.0).round(),
+                        y: (rect.y + (rect.h - v) / 2.0).round(),
+                        w: v,
+                        h: v,
+                    },
+                    image: image.clone(),
+                });
+            }
+            Node::Row(st) => {
+                self.background(st, rect, scene);
+                let inner = rect.inset(self.pad(st.padding));
+                let kids: Vec<(&Node<M>, Size)> = st
+                    .children
+                    .iter()
+                    .filter(|c| !c.is_empty_row())
+                    .map(|c| (c, self.measure(c)))
+                    .collect();
+                let gap = self.s(st.spacing);
+                let natural: f32 = kids.iter().map(|(_, s)| s.w).sum::<f32>()
+                    + gap * kids.len().saturating_sub(1) as f32;
+                let mut extra = inner.w - natural;
+                let flex = kids.iter().filter(|(c, _)| c.flexible()).count();
+                let share = if flex > 0 {
+                    extra.max(0.0) / flex as f32
+                } else {
+                    0.0
+                };
+                let mut x = inner.x;
+                for (i, (child, size)) in kids.iter().enumerate() {
+                    let mut w = size.w;
+                    if extra < 0.0 && size.shrink > 0.0 {
+                        let cut = (-extra).min(size.shrink);
+                        w -= cut;
+                        extra += cut;
+                    } else if child.flexible() {
+                        w += share;
                     }
-                    if !first {
-                        cx += r.spacing * self.scale;
+                    let h = if matches!(child, Node::Column(_)) {
+                        inner.h
+                    } else {
+                        size.h.min(inner.h)
+                    };
+                    let y = match st.align {
+                        Align::Start => inner.y,
+                        Align::Center => inner.y + ((inner.h - h) / 2.0).round(),
+                        Align::End => inner.y + inner.h - h,
+                    };
+                    self.place(child, Rect { x, y, w, h }, scene);
+                    x += w;
+                    if i + 1 < kids.len() {
+                        x += gap;
                     }
-                    first = false;
-                    cx += self.place(child, cx, cut, scene);
                 }
-                cx - x
+            }
+            Node::Column(st) => {
+                self.background(st, rect, scene);
+                let inner = rect.inset(self.pad(st.padding));
+                let kids: Vec<(&Node<M>, Size)> = st
+                    .children
+                    .iter()
+                    .filter(|c| !c.is_empty_row())
+                    .map(|c| (c, self.measure(c)))
+                    .collect();
+                let gap = self.s(st.spacing);
+                let natural: f32 = kids.iter().map(|(_, s)| s.h).sum::<f32>()
+                    + gap * kids.len().saturating_sub(1) as f32;
+                let extra = (inner.h - natural).max(0.0);
+                let fills = kids.iter().filter(|(c, _)| matches!(c, Node::Fill)).count();
+                let mut y = inner.y;
+                for (i, (child, size)) in kids.iter().enumerate() {
+                    let mut h = size.h;
+                    if matches!(child, Node::Fill) {
+                        h += extra / fills as f32;
+                    }
+                    let (x, w) = match st.align {
+                        Align::Center if !matches!(child, Node::Separator(_)) => {
+                            let w = size.w.min(inner.w);
+                            (inner.x + ((inner.w - w) / 2.0).round(), w)
+                        }
+                        _ => (inner.x, inner.w),
+                    };
+                    self.place(child, Rect { x, y, w, h }, scene);
+                    y += h;
+                    if i + 1 < kids.len() {
+                        y += gap;
+                    }
+                }
             }
             Node::Button(b) => {
-                let pad = b.padding * self.scale;
-                let (natural, _) = self.measure(&b.child);
-                let min = b.min_width * self.scale;
-                // Index of the background op, filled in once the width is known.
-                let bg_at = scene.ops.len();
-                let child_x = x + pad + ((min - natural - 2.0 * pad).max(0.0) / 2.0);
-                let child_w = self.place(&b.child, child_x, cut, scene);
-                let w = (child_w + 2.0 * pad).max(min);
-                let margin = (self.height * 0.12).round();
-                let rect = Rect {
-                    x,
-                    y: margin,
-                    w,
-                    h: self.height - 2.0 * margin,
-                };
-                let hovered = self.hovered == Some(b.key);
-                let mut under = Vec::new();
+                let radius = self.s(b.radius);
                 if let Some(color) = b.background {
-                    under.push(Op::Fill {
+                    scene.ops.push(Op::Fill {
                         rect,
                         color,
-                        radius: b.radius * self.scale,
+                        radius,
                     });
                 }
-                if hovered && let Some(color) = b.hover {
-                    under.push(Op::Fill {
+                if self.hovered == Some(b.key)
+                    && let Some(color) = b.hover
+                {
+                    scene.ops.push(Op::Fill {
                         rect,
                         color,
-                        radius: b.radius * self.scale,
+                        radius,
                     });
                 }
                 if let Some(color) = b.indicator {
-                    let ih = (2.0 * self.scale).round().max(1.0);
-                    let iw = (w * 0.5).max(4.0 * self.scale);
-                    under.push(Op::Fill {
+                    let ih = self.s(2.0).round().max(1.0);
+                    let iw = (rect.w * 0.5).max(self.s(4.0));
+                    scene.ops.push(Op::Fill {
                         rect: Rect {
-                            x: (x + (w - iw) / 2.0).round(),
+                            x: (rect.x + (rect.w - iw) / 2.0).round(),
                             y: rect.y + rect.h - ih,
                             w: iw.round(),
                             h: ih,
@@ -287,29 +690,316 @@ impl<F: Fonts> Ctx<'_, F> {
                         radius: ih / 2.0,
                     });
                 }
-                scene.ops.splice(bg_at..bg_at, under);
-                if b.on_click.is_some() || b.on_scroll.is_some() {
-                    scene.regions.push(Region {
-                        rect: Rect {
-                            x,
-                            y: 0.0,
+                let (px, py) = (self.s(b.padding.0).round(), self.s(b.padding.1).round());
+                let inner = rect.inset([py, px, py, px]);
+                let child = match b.align {
+                    Align::Center => {
+                        let c = self.measure(&b.child);
+                        let w = c.w.min(inner.w);
+                        Rect {
+                            x: inner.x + ((inner.w - w) / 2.0).round(),
                             w,
-                            h: self.height,
-                        },
+                            ..inner
+                        }
+                    }
+                    _ => inner,
+                };
+                // Before the child's, so buttons inside it come later and
+                // win in `region_at`.
+                if b.on_click.is_some() || b.on_scroll.is_some() || b.on_secondary.is_some() {
+                    scene.regions.push(Region {
+                        rect,
                         key: b.key,
                         on_click: b.on_click.clone(),
+                        on_secondary: b.on_secondary.clone(),
                         on_scroll: b.on_scroll.clone(),
+                        on_drag: None,
                     });
                 }
-                w
+                self.place(&b.child, child, scene);
             }
+            Node::Toggle(t) => {
+                let size = self.measure(node);
+                let r = Rect {
+                    x: rect.x + rect.w - size.w,
+                    y: (rect.y + (rect.h - size.h) / 2.0).round(),
+                    w: size.w,
+                    h: size.h,
+                };
+                scene.ops.push(Op::Fill {
+                    rect: r,
+                    color: if t.on { t.accent } else { t.off },
+                    radius: r.h / 2.0,
+                });
+                let m = self.s(3.0).round();
+                let d = r.h - 2.0 * m;
+                scene.ops.push(Op::Fill {
+                    rect: Rect {
+                        x: if t.on { r.x + r.w - m - d } else { r.x + m },
+                        y: r.y + m,
+                        w: d,
+                        h: d,
+                    },
+                    color: t.knob,
+                    radius: d / 2.0,
+                });
+                scene.regions.push(Region {
+                    rect: r,
+                    key: t.key,
+                    on_click: Some(t.on_click.clone()),
+                    on_secondary: None,
+                    on_scroll: None,
+                    on_drag: None,
+                });
+            }
+            Node::Slider(sl) => {
+                let th = self.s(4.0).round().max(2.0);
+                let knob = self.s(14.0).round();
+                // The track leaves room for the knob at both ends.
+                let track = Rect {
+                    x: rect.x + knob / 2.0,
+                    y: (rect.y + (rect.h - th) / 2.0).round(),
+                    w: (rect.w - knob).max(1.0),
+                    h: th,
+                };
+                let v = sl.value.clamp(0.0, 1.0);
+                scene.ops.push(Op::Fill {
+                    rect: track,
+                    color: sl.track,
+                    radius: th / 2.0,
+                });
+                scene.ops.push(Op::Fill {
+                    rect: Rect {
+                        w: track.w * v,
+                        ..track
+                    },
+                    color: sl.accent,
+                    radius: th / 2.0,
+                });
+                scene.ops.push(Op::Fill {
+                    rect: Rect {
+                        x: (track.x + track.w * v - knob / 2.0).round(),
+                        y: (rect.y + (rect.h - knob) / 2.0).round(),
+                        w: knob,
+                        h: knob,
+                    },
+                    color: sl.accent,
+                    radius: knob / 2.0,
+                });
+                let step = 0.05;
+                let f = sl.on_change.clone();
+                scene.regions.push(Region {
+                    rect: Rect {
+                        x: track.x,
+                        w: track.w,
+                        ..rect
+                    },
+                    key: sl.key,
+                    on_click: None,
+                    on_secondary: None,
+                    on_scroll: Some((f((v + step).min(1.0)), f((v - step).max(0.0)))),
+                    on_drag: Some(sl.on_change.clone()),
+                });
+            }
+            Node::Field(fld) => self.place_field(fld, rect, scene),
+            Node::Space(..) | Node::Fill => {}
+            Node::Separator(color) => {
+                let h = self.s(1.0).round().max(1.0);
+                scene.ops.push(Op::Fill {
+                    rect: Rect {
+                        y: rect.y + ((rect.h - h) / 2.0).round(),
+                        h,
+                        ..rect
+                    },
+                    color: *color,
+                    radius: 0.0,
+                });
+            }
+        }
+    }
+
+    fn place_field<M: Clone>(&mut self, fld: &Field<M>, rect: Rect, scene: &mut Scene<M>) {
+        let radius = self.s(fld.radius);
+        scene.ops.push(Op::Fill {
+            rect,
+            color: fld.background,
+            radius,
+        });
+        if fld.focused {
+            scene.ops.push(Op::Border {
+                rect,
+                color: fld.accent,
+                radius,
+                width: self.s(1.5).round().max(1.0),
+            });
+        }
+        let pad = self.s(10.0).round();
+        let inner = rect.inset([0.0, pad, 0.0, pad]);
+        let lh = self.fonts.line_height(fld.style);
+        let ty = (rect.y + (rect.h - lh) / 2.0).round();
+        let shown = if fld.password {
+            "•".repeat(fld.text.chars().count())
+        } else {
+            fld.text.clone()
+        };
+        let mut caret_x = inner.x;
+        if shown.is_empty() {
+            if !fld.placeholder.is_empty() {
+                let style = TextStyle {
+                    color: fld.placeholder_color,
+                    ..fld.style
+                };
+                let text = self.fonts.ellipsize(&fld.placeholder, style, inner.w);
+                scene.ops.push(Op::Text {
+                    x: inner.x,
+                    y: ty,
+                    text,
+                    style,
+                    clip_right: inner.x + inner.w,
+                });
+            }
+        } else {
+            // The end stays visible: long text scrolls left.
+            let room = inner.w - self.s(4.0);
+            let chars: Vec<char> = shown.chars().collect();
+            let mut start = 0;
+            let mut visible = shown.clone();
+            while start < chars.len() && self.fonts.width(&visible, fld.style) > room {
+                start += 1;
+                visible = chars[start..].iter().collect();
+            }
+            caret_x = inner.x + self.fonts.width(&visible, fld.style);
+            scene.ops.push(Op::Text {
+                x: inner.x,
+                y: ty,
+                text: visible,
+                style: fld.style,
+                clip_right: inner.x + inner.w,
+            });
+        }
+        if fld.focused {
+            let cw = self.s(1.5).round().max(1.0);
+            scene.ops.push(Op::Fill {
+                rect: Rect {
+                    x: caret_x.round() + 1.0,
+                    y: ty + lh * 0.15,
+                    w: cw,
+                    h: lh * 0.7,
+                },
+                color: fld.accent,
+                radius: 0.0,
+            });
+        }
+        scene.regions.push(Region {
+            rect,
+            key: fld.key,
+            on_click: Some(fld.on_focus.clone()),
+            on_secondary: None,
+            on_scroll: None,
+            on_drag: None,
+        });
+    }
+
+    fn background<M>(&self, st: &Stack<M>, rect: Rect, scene: &mut Scene<M>) {
+        if let Some(color) = st.background {
+            scene.ops.push(Op::Fill {
+                rect,
+                color,
+                radius: self.s(st.radius),
+            });
         }
     }
 }
 
+/// Breaks `text` into lines at most `max` physical pixels wide, at spaces
+/// (inside words only when a word alone is too wide). Past `max_lines`, the
+/// last line is cut with an ellipsis.
+pub fn wrap(
+    fonts: &mut impl Fonts,
+    text: &str,
+    style: TextStyle,
+    max: f32,
+    max_lines: usize,
+) -> Vec<String> {
+    let mut lines: Vec<String> = Vec::new();
+    let space = fonts.width(" ", style);
+    // Whether more text follows what fit.
+    let mut cut = false;
+    'paragraphs: for para in text.split('\n') {
+        let mut line = String::new();
+        let mut w = 0.0;
+        for word in para.split_whitespace() {
+            let ww = fonts.width(word, style);
+            if !line.is_empty() && w + space + ww <= max {
+                line.push(' ');
+                line.push_str(word);
+                w += space + ww;
+                continue;
+            }
+            if !line.is_empty() {
+                if lines.len() + 1 >= max_lines {
+                    lines.push(line);
+                    cut = true;
+                    break 'paragraphs;
+                }
+                lines.push(std::mem::take(&mut line));
+            }
+            if ww <= max {
+                line = word.to_owned();
+                w = ww;
+                continue;
+            }
+            // Too wide alone: as much per line as fits.
+            let mut rest: &str = word;
+            while !rest.is_empty() {
+                let mut end = rest.len();
+                while end > 0 && fonts.width(&rest[..end], style) > max {
+                    end = rest[..end].char_indices().last().map_or(0, |(i, _)| i);
+                }
+                if end == 0 {
+                    end = rest.chars().next().map_or(rest.len(), char::len_utf8);
+                }
+                let piece = &rest[..end];
+                rest = &rest[end..];
+                if rest.is_empty() {
+                    line = piece.to_owned();
+                    w = fonts.width(piece, style);
+                } else {
+                    if lines.len() + 1 >= max_lines {
+                        lines.push(piece.to_owned());
+                        cut = true;
+                        break 'paragraphs;
+                    }
+                    lines.push(piece.to_owned());
+                }
+            }
+        }
+        if lines.len() >= max_lines {
+            cut = true;
+            break;
+        }
+        if !line.is_empty() || !para.trim().is_empty() {
+            lines.push(line);
+        }
+    }
+    if lines.len() > max_lines {
+        lines.truncate(max_lines);
+        cut = true;
+    }
+    if cut && let Some(last) = lines.last_mut() {
+        let longer = format!("{last} …");
+        *last = fonts.ellipsize(&longer, style, max);
+        if !last.ends_with('…') {
+            last.push('…');
+        }
+    }
+    lines
+}
+
 /// Lays out a bar: `left` from the left end, `right` to the right end,
-/// `center` in the middle (pushed aside rather than overlapping). Sizes in
-/// physical pixels except `padding` and `spacing` (logical).
+/// `center` in the middle; sizes in physical pixels except `padding` and
+/// `spacing` (logical). A long title on a side is cut before the center
+/// moves off center.
 #[allow(clippy::too_many_arguments)]
 pub fn layout_bar<M: Clone>(
     fonts: &mut impl Fonts,
@@ -324,47 +1014,90 @@ pub fn layout_bar<M: Clone>(
     let mut ctx = Ctx {
         fonts,
         scale,
-        height,
         hovered,
     };
     let pad = padding * scale;
     let gap = spacing * scale;
-    let (lw, ls) = ctx.measure(left);
-    let (cw, cs) = ctx.measure(center);
-    let (rw, rs) = ctx.measure(right);
-    let mut scene = Scene::default();
-
+    let (l, c, r) = (ctx.measure(left), ctx.measure(center), ctx.measure(right));
+    let mut scene = Scene {
+        size: (width, height),
+        ..Scene::default()
+    };
     let inner = (width - 2.0 * pad).max(0.0);
     let gap_after = |w: f32| if w > 0.0 { w + gap } else { 0.0 };
-    // The center stays centered: each side gets the room beside it, and
-    // cuts its shrinking labels (a long title) to fit there.
-    let centered = (width - cw) / 2.0;
-    let (left_room, right_room) = if cw > 0.0 {
-        (centered - gap - pad, width - pad - (centered + cw) - gap)
+    // The center stays centered: each side gets the room beside it.
+    let centered = (width - c.w) / 2.0;
+    let (left_room, right_room) = if c.w > 0.0 {
+        (centered - gap - pad, width - pad - (centered + c.w) - gap)
     } else {
         // No center: the left side goes first, the right gets the rest.
-        let left_room = inner - gap_after(rw);
-        let left_w = lw - (lw - left_room).clamp(0.0, ls);
+        let left_room = inner - gap_after(r.w);
+        let left_w = l.w - (l.w - left_room).clamp(0.0, l.shrink);
         (left_room, inner - gap_after(left_w))
     };
-    let mut cut_left = (lw - left_room).clamp(0.0, ls);
-    let mut cut_right = (rw - right_room).clamp(0.0, rs);
-    let (left_w, right_w) = (lw - cut_left, rw - cut_right);
+    let left_w = l.w - (l.w - left_room).clamp(0.0, l.shrink);
+    let right_w = r.w - (r.w - right_room).clamp(0.0, r.shrink);
     // Sides that still don't fit push the center aside, and cut it.
     let lo = pad + gap_after(left_w);
     let hi = width - pad - gap_after(right_w);
-    let cx = centered.clamp(lo.min(hi - cw), (hi - cw).max(lo));
-    let mut cut_center = (cx + cw - hi).clamp(0.0, cs);
+    let cx = centered.clamp(lo.min(hi - c.w), (hi - c.w).max(lo));
+    let center_w = (hi - cx).min(c.w).max(0.0);
 
-    ctx.place(left, pad, &mut cut_left, &mut scene);
-    ctx.place(center, cx.round(), &mut cut_center, &mut scene);
+    let rect = |x: f32, w: f32| Rect {
+        x: x.round(),
+        y: 0.0,
+        w,
+        h: height,
+    };
+    ctx.place(left, rect(pad, left_w), &mut scene);
+    ctx.place(center, rect(cx, center_w), &mut scene);
+    ctx.place(right, rect(width - pad - right_w, right_w), &mut scene);
+    scene
+}
+
+/// Lays out a panel `width` physical pixels wide, as tall as its content
+/// (at most `max_height`).
+pub fn layout_panel<M: Clone>(
+    fonts: &mut impl Fonts,
+    root: &Node<M>,
+    width: f32,
+    max_height: f32,
+    scale: f32,
+    hovered: Option<u64>,
+) -> Scene<M> {
+    let mut ctx = Ctx {
+        fonts,
+        scale,
+        hovered,
+    };
+    let size = ctx.measure(root);
+    let height = size.h.min(max_height).max(1.0).ceil();
+    let mut scene = Scene {
+        size: (width, height),
+        ..Scene::default()
+    };
     ctx.place(
-        right,
-        (width - pad - right_w).round(),
-        &mut cut_right,
+        root,
+        Rect {
+            x: 0.0,
+            y: 0.0,
+            w: width,
+            h: height,
+        },
         &mut scene,
     );
     scene
+}
+
+/// The natural size of `root`, in physical pixels.
+pub fn measure<M>(fonts: &mut impl Fonts, root: &Node<M>, scale: f32) -> (f32, f32) {
+    let mut ctx = Ctx {
+        fonts,
+        scale,
+        hovered: None,
+    };
+    let s = ctx.measure(root);
+    (s.w, s.h)
 }
 
 fn paint_of(c: Color) -> Paint<'static> {
@@ -384,6 +1117,43 @@ pub fn fill_rect(pixmap: &mut Pixmap, rect: Rect, color: Color, radius: f32) {
         }
         return;
     }
+    if let Some(path) = rounded(rect, r) {
+        pixmap.fill_path(
+            &path,
+            &paint,
+            FillRule::Winding,
+            Transform::identity(),
+            None,
+        );
+    }
+}
+
+/// Strokes a rounded rectangle `width` wide, inside `rect`.
+pub fn border_rect(pixmap: &mut Pixmap, rect: Rect, color: Color, radius: f32, width: f32) {
+    let half = width / 2.0;
+    let inner = rect.inset([half; 4]);
+    let r = (radius - half)
+        .min(inner.w / 2.0)
+        .min(inner.h / 2.0)
+        .max(0.0);
+    let Some(path) = rounded(inner, r) else {
+        return;
+    };
+    let stroke = tiny_skia::Stroke {
+        width,
+        ..Default::default()
+    };
+    pixmap.stroke_path(
+        &path,
+        &paint_of(color),
+        &stroke,
+        Transform::identity(),
+        None,
+    );
+}
+
+/// A rounded rectangle's outline.
+fn rounded(rect: Rect, r: f32) -> Option<tiny_skia::Path> {
     let (x, y, w, h) = (rect.x, rect.y, rect.w, rect.h);
     let k = 0.552_284_8 * r;
     let mut pb = PathBuilder::new();
@@ -397,28 +1167,33 @@ pub fn fill_rect(pixmap: &mut Pixmap, rect: Rect, color: Color, radius: f32) {
     pb.line_to(x, y + r);
     pb.cubic_to(x, y + r - k, x + r - k, y, x + r, y);
     pb.close();
-    if let Some(path) = pb.finish() {
-        pixmap.fill_path(
-            &path,
-            &paint,
-            FillRule::Winding,
-            Transform::identity(),
-            None,
-        );
-    }
+    pb.finish()
 }
 
-/// Paints `scene` over `background`.
+/// Paints `scene` over `background`, its corners rounded by `corner`
+/// physical pixels (outside them stays transparent).
 pub fn paint<M>(
     pixmap: &mut Pixmap,
     text: &mut Text,
     scale: f32,
     background: Color,
+    corner: f32,
     scene: &Scene<M>,
 ) {
-    let bg = background;
-    pixmap.fill(tiny_skia::Color::from_rgba8(bg.r, bg.g, bg.b, bg.a));
-    let h = pixmap.height() as i32;
+    pixmap.fill(tiny_skia::Color::TRANSPARENT);
+    let (w, h) = (pixmap.width() as f32, pixmap.height() as f32);
+    fill_rect(
+        pixmap,
+        Rect {
+            x: 0.0,
+            y: 0.0,
+            w,
+            h,
+        },
+        background,
+        corner,
+    );
+    let ph = pixmap.height() as i32;
     for op in &scene.ops {
         match op {
             Op::Fill {
@@ -439,8 +1214,16 @@ pub fn paint<M>(
                 scale,
                 *x,
                 *y,
-                (x.floor() as i32, 0, clip_right.ceil() as i32, h),
+                (x.floor() as i32, 0, clip_right.ceil() as i32, ph),
             ),
+            Op::Icon { rect, icon, color } => icons::draw(pixmap, *icon, *rect, *color),
+            Op::Image { rect, image } => image.draw(pixmap, *rect),
+            Op::Border {
+                rect,
+                color,
+                radius,
+                width,
+            } => border_rect(pixmap, *rect, *color, *radius, *width),
         }
     }
 }
@@ -449,7 +1232,7 @@ pub fn paint<M>(
 mod tests {
     use super::*;
 
-    /// Every character is 10 pixels wide.
+    /// Every character is 10 pixels wide, lines 16 high.
     struct Mono;
 
     impl Fonts for Mono {
@@ -483,24 +1266,32 @@ mod tests {
             .iter()
             .filter_map(|op| match op {
                 Op::Text { x, text, .. } => Some((*x, text.clone())),
-                Op::Fill { .. } => None,
+                _ => None,
             })
             .collect()
     }
 
+    #[test]
+    fn paragraphs_wrap_at_spaces() {
+        let w = |t: &str, max: f32, n: usize| wrap(&mut Mono, t, S, max, n);
+        assert_eq!(w("one two three", 80.0, 5), ["one two", "three"]);
+        assert_eq!(w("a\nb", 80.0, 5), ["a", "b"]);
+        // Too long a word is broken.
+        assert_eq!(w("abcdefghij", 40.0, 5), ["abcd", "efgh", "ij"]);
+        // Cut at two lines, with an ellipsis.
+        let cut = w("one two three four five", 80.0, 2);
+        assert_eq!(cut.len(), 2);
+        assert_eq!(cut[0], "one two");
+        assert!(cut[1].ends_with('…'), "{cut:?}");
+        assert!(w("", 80.0, 3).is_empty());
+    }
+
     fn button(text: &str, key: u64) -> Node<u64> {
-        Node::Button(Box::new(Button {
-            child: Node::label(text, S),
-            key,
-            on_click: Some(key),
-            on_scroll: None,
-            padding: 5.0,
-            min_width: 0.0,
-            background: None,
-            hover: Some(Color::rgb(1, 1, 1)),
-            indicator: None,
-            radius: 0.0,
-        }))
+        let mut b = Button::new(Node::label(text, S), key);
+        b.on_click = Some(key);
+        b.padding = (5.0, 0.0);
+        b.hover = Some(Color::rgb(1, 1, 1));
+        Node::button(b)
     }
 
     #[test]
@@ -548,7 +1339,6 @@ mod tests {
         );
         let t = texts(&scene);
         assert_eq!(t[2], (125.0, "12:00".into()));
-        // "1" (10) + gap (10) + title must end before the clock's gap.
         let title = &t[1].1;
         assert!(title.ends_with('…'), "{title}");
         assert!(
@@ -592,14 +1382,91 @@ mod tests {
             Some(2),
         );
         // Each button: 10 text + 2 * 5 * 2 padding = 30 wide, at scale 2.
-        assert_eq!(scene.region_at(15.0, 5.0).and_then(|r| r.on_click), Some(1));
-        assert_eq!(scene.region_at(45.0, 5.0).and_then(|r| r.on_click), Some(2));
-        assert!(scene.region_at(65.0, 5.0).is_none());
+        assert_eq!(
+            scene.region_at(15.0, 15.0).and_then(|r| r.on_click),
+            Some(1)
+        );
+        assert_eq!(
+            scene.region_at(45.0, 15.0).and_then(|r| r.on_click),
+            Some(2)
+        );
+        assert!(scene.region_at(65.0, 15.0).is_none());
         let fills = scene
             .ops
             .iter()
             .filter(|o| matches!(o, Op::Fill { .. }))
             .count();
         assert_eq!(fills, 1, "only the hovered button has a background");
+    }
+
+    #[test]
+    fn buttons_inside_buttons_win() {
+        let mut inner = Button::new(Node::label("x", S), 2);
+        inner.on_click = Some(2);
+        inner.padding = (0.0, 0.0);
+        let mut outer = Button::new(
+            Node::row(
+                vec![Node::label("ab", S), Node::Fill, Node::button(inner)],
+                0.0,
+            ),
+            1,
+        );
+        outer.on_click = Some(1);
+        outer.padding = (0.0, 0.0);
+        outer.align = Align::Start;
+        let scene = layout_panel(&mut Mono, &Node::button(outer), 100.0, 500.0, 1.0, None);
+        assert_eq!(scene.region_at(5.0, 5.0).and_then(|r| r.on_click), Some(1));
+        assert_eq!(scene.region_at(95.0, 5.0).and_then(|r| r.on_click), Some(2));
+    }
+
+    #[test]
+    fn rows_give_leftover_width_to_fill() {
+        let root = Node::<u64>::row(
+            vec![Node::label("ab", S), Node::Fill, Node::label("cd", S)],
+            0.0,
+        );
+        let scene = layout_panel(&mut Mono, &root, 200.0, 500.0, 1.0, None);
+        assert_eq!(
+            texts(&scene),
+            vec![(0.0, "ab".into()), (180.0, "cd".into())]
+        );
+        assert_eq!(scene.size, (200.0, 16.0));
+    }
+
+    #[test]
+    fn columns_stack_and_pad() {
+        let root = Node::<u64>::Column(
+            Stack::new(vec![Node::label("a", S), Node::label("b", S)], 4.0).padding(10.0),
+        );
+        let scene = layout_panel(&mut Mono, &root, 100.0, 500.0, 1.0, None);
+        let ys: Vec<f32> = scene
+            .ops
+            .iter()
+            .filter_map(|o| match o {
+                Op::Text { y, .. } => Some(*y),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(ys, vec![10.0, 30.0]);
+        assert_eq!(scene.size.1, 10.0 + 16.0 + 4.0 + 16.0 + 10.0);
+    }
+
+    #[test]
+    fn sliders_map_pointer_to_value() {
+        let root = Node::<u64>::Slider(Slider {
+            value: 0.5,
+            key: 7,
+            on_change: Rc::new(|v| (v * 100.0).round() as u64),
+            accent: Color::rgb(1, 1, 1),
+            track: Color::rgb(0, 0, 0),
+            min_width: 100.0,
+        });
+        let scene = layout_panel(&mut Mono, &root, 114.0, 500.0, 1.0, None);
+        let r = scene.region(7).unwrap();
+        // The track runs from 7 to 107 (room for the 14 px knob).
+        assert_eq!(r.drag(7.0), Some(0));
+        assert_eq!(r.drag(57.0), Some(50));
+        assert_eq!(r.drag(500.0), Some(100));
+        assert_eq!(r.on_scroll, Some((55, 45)));
     }
 }

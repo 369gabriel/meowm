@@ -395,6 +395,11 @@ pub fn default_bind_pairs() -> Vec<(String, String)> {
         ("Ctrl+Print", "screenshot output"),
         ("Alt+Print", "screenshot window"),
         ("Mod+Alt+L", "lock"),
+        ("Mod+R", "launcher"),
+        ("Mod+N", "notifications"),
+        ("Mod+Shift+N", "dismiss-notifications"),
+        ("Mod+Ctrl+N", "do-not-disturb"),
+        ("Mod+Ctrl+R", "power-menu"),
         ("XF86AudioRaiseVolume", "volume +5"),
         ("XF86AudioLowerVolume", "volume -5"),
         ("XF86AudioMute", "mute"),
@@ -450,7 +455,7 @@ pub fn default_binds() -> Binds {
                     bind.allow_when_locked = true;
                     bind.repeat = false;
                 }
-                Action::Screenshot(_) | Action::Lock => bind.repeat = false,
+                Action::Screenshot(_) | Action::Lock | Action::Shell(_) => bind.repeat = false,
                 _ => {}
             }
             (combo, bind)

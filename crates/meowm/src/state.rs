@@ -142,6 +142,10 @@ pub struct Meow {
     pub wallpapers: crate::wallpaper::Wallpapers,
     /// Picking a region for a screenshot.
     pub region_picker: Option<crate::screenshot::RegionPicker>,
+    /// Asks which monitor to share; see `share`.
+    pub share_picker: Option<crate::share::SharePicker>,
+    /// Text for the compositor's own labels, loaded when first needed.
+    pub text: Option<meowm_ui::Text>,
     pub screenshot_saver: crate::screenshot::Saver,
     pub idle: crate::idle::Idle,
     pub services: crate::services::Services,
@@ -324,6 +328,8 @@ impl Meow {
             closing: Default::default(),
             wallpapers: crate::wallpaper::Wallpapers::new(&loop_handle),
             region_picker: None,
+            share_picker: None,
+            text: None,
             screenshot_saver: crate::screenshot::Saver::new(&loop_handle),
             idle: crate::idle::Idle::new(),
             services: crate::services::Services::new(&loop_handle),
@@ -806,7 +812,31 @@ impl State {
         if keyboard.is_grabbed() {
             return;
         }
-        let want = if self.meow.is_locked() {
+        let want = self.wanted_focus();
+        if keyboard.current_focus() != want {
+            keyboard.set_focus(self, want, SERIAL_COUNTER.next_serial());
+        }
+    }
+
+    /// After a popup closed. A popup grab whose popups are all gone hands
+    /// the keyboard back to their parent on the next key, but a panel's
+    /// parent is a bar that takes no keys: the keyboard goes where it
+    /// should be now instead. A grab still going (a parent menu still open)
+    /// ignores this.
+    pub fn focus_after_popup(&mut self) {
+        self.meow.popups.cleanup();
+        let keyboard = self.meow.seat.get_keyboard().expect("seat has a keyboard");
+        if keyboard.is_grabbed() {
+            let want = self.wanted_focus();
+            keyboard.set_focus(self, want, SERIAL_COUNTER.next_serial());
+        }
+        self.update_focus();
+    }
+
+    /// What should have the keyboard: the lock screen, an exclusive layer
+    /// surface, or the focused window.
+    fn wanted_focus(&self) -> Option<WlSurface> {
+        if self.meow.is_locked() {
             let active = self
                 .meow
                 .layout
@@ -818,9 +848,6 @@ impl State {
                 .map(|s| s.wl_surface().clone())
         } else {
             self.meow.layer_focus_or_window()
-        };
-        if keyboard.current_focus() != want {
-            keyboard.set_focus(self, want, SERIAL_COUNTER.next_serial());
         }
     }
 

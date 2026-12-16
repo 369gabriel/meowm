@@ -66,6 +66,9 @@ enum BusRequest {
     LockBeforeSleep(bool),
     /// Locked: sleep may go ahead.
     SleepReady,
+    /// Show a config error as a notification (summary, body), replacing the
+    /// last one; `None`: the config is fine again, close it.
+    ConfigProblem(Option<(String, String)>),
 }
 
 pub struct Services {
@@ -120,6 +123,20 @@ impl Services {
     }
     pub fn sleep_ready(&self) {
         let _ = self.bus.send(BusRequest::SleepReady);
+    }
+    /// Shows a config error as a notification (or closes it: `None`).
+    pub fn config_problem(&self, problem: Option<&meowm_config::ConfigError>) {
+        let problem = problem.map(|e| {
+            let mut body = e.message.clone();
+            if let Some((line, col)) = e.location {
+                body = format!("line {line}, column {col}: {body}");
+            }
+            if let Some(path) = &e.path {
+                body = format!("{body}\n{}", path.display());
+            }
+            ("The config has errors".to_owned(), body)
+        });
+        let _ = self.bus.send(BusRequest::ConfigProblem(problem));
     }
 }
 
@@ -355,6 +372,10 @@ struct Bus {
     lock_before_sleep: bool,
     /// The sleep listener is running.
     listening: bool,
+    /// The config error notification shown.
+    note: Option<u32>,
+    /// One waiting for a notification daemon, and tries left.
+    pending_note: Option<((String, String), u32)>,
 }
 
 const LOGIN1: &str = "org.freedesktop.login1";
@@ -493,6 +514,54 @@ impl Bus {
         Ok(new as u32)
     }
 
+    fn notifications(&mut self) -> Result<zbus::blocking::Proxy<'static>, String> {
+        let conn = self.session()?;
+        zbus::blocking::Proxy::new(
+            conn,
+            "org.freedesktop.Notifications",
+            "/org/freedesktop/Notifications",
+            "org.freedesktop.Notifications",
+        )
+        .map_err(|e| e.to_string())
+    }
+
+    /// Sends the waiting config error notification, if a daemon is there.
+    /// Doesn't start one through D-Bus activation: that would beat
+    /// meowm-shell to it.
+    fn retry_note(&mut self) {
+        let Some(((summary, body), tries)) = self.pending_note.take() else {
+            return;
+        };
+        let replaces = self.note.unwrap_or(0);
+        let sent = self.notifications().and_then(|p| {
+            let hints: std::collections::HashMap<&str, zbus::zvariant::Value> =
+                [("urgency", zbus::zvariant::Value::U8(2))].into();
+            let actions: Vec<&str> = Vec::new();
+            p.call_with_flags::<_, _, u32>(
+                "Notify",
+                zbus::proxy::MethodFlags::NoAutoStart.into(),
+                &(
+                    "meowm",
+                    replaces,
+                    "dialog-warning",
+                    summary.as_str(),
+                    body.as_str(),
+                    actions,
+                    hints,
+                    0i32,
+                ),
+            )
+            .map_err(|e| e.to_string())
+        });
+        match sent {
+            Ok(id) => self.note = id.or(self.note),
+            Err(err) if tries <= 1 => {
+                debug!("cannot show the config error as a notification: {err}");
+            }
+            Err(_) => self.pending_note = Some(((summary, body), tries - 1)),
+        }
+    }
+
     fn handle(&mut self, req: BusRequest, events: &channel::Sender<ServiceEvent>) {
         let result = match req {
             BusRequest::Media(cmd) => self.media(cmd),
@@ -516,6 +585,23 @@ impl Bus {
                 // Dropping the descriptor lets sleep go ahead.
                 self.inhibitor = None;
                 Ok(())
+            }
+            BusRequest::ConfigProblem(Some(p)) => {
+                // The shell (the usual notification daemon) may not be up
+                // yet: tries for half a minute.
+                self.pending_note = Some((p, 15));
+                self.retry_note();
+                Ok(())
+            }
+            BusRequest::ConfigProblem(None) => {
+                self.pending_note = None;
+                match self.note.take() {
+                    Some(id) => self.notifications().and_then(|p| {
+                        p.call::<_, _, ()>("CloseNotification", &(id,))
+                            .map_err(|e| e.to_string())
+                    }),
+                    None => Ok(()),
+                }
             }
         };
         if let Err(err) = result {
@@ -564,8 +650,25 @@ fn bus_thread(
         inhibitor: None,
         lock_before_sleep: false,
         listening: false,
+        note: None,
+        pending_note: None,
     };
-    while let Ok(req) = requests.recv() {
+    loop {
+        let req = if bus.pending_note.is_some() {
+            match requests.recv_timeout(Duration::from_secs(2)) {
+                Ok(req) => req,
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    bus.retry_note();
+                    continue;
+                }
+                Err(mpsc::RecvTimeoutError::Disconnected) => return,
+            }
+        } else {
+            match requests.recv() {
+                Ok(req) => req,
+                Err(_) => return,
+            }
+        };
         if matches!(req, BusRequest::LockBeforeSleep(true)) && !bus.listening {
             bus.listening = true;
             if let Ok(conn) = bus.system().cloned() {

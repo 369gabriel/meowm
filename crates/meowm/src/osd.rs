@@ -191,7 +191,7 @@ fn paint(c: Color, alpha: f32) -> Paint<'static> {
 }
 
 /// A rounded rectangle.
-fn rounded(x: f32, y: f32, w: f32, h: f32, r: f32) -> Option<tiny_skia::Path> {
+pub(crate) fn rounded(x: f32, y: f32, w: f32, h: f32, r: f32) -> Option<tiny_skia::Path> {
     let r = r.min(w / 2.0).min(h / 2.0);
     // Cubic Bézier circle constant.
     let k = 0.552_284_8 * r;

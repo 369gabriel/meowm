@@ -17,9 +17,13 @@ pub enum FromMeowm {
 /// Subscribes to everything the bar shows.
 pub fn subscribe() -> std::io::Result<Channel<FromMeowm>> {
     let mut conn = Connection::connect()?;
-    match conn.send(&Request::Subscribe(EventKind::ALL.to_vec()))? {
-        Ok(_) => {}
-        Err(e) => return Err(std::io::Error::other(e)),
+    if let Err(e) = conn.send(&Request::Subscribe(EventKind::ALL.to_vec()))? {
+        // An older meowm (still running after an update) doesn't know the
+        // newer kinds: the bar works without them.
+        warn!("meowm refused some events ({e}); without the launcher and notification keys");
+        if let Err(e) = conn.send(&Request::Subscribe(EventKind::STATE.to_vec()))? {
+            return Err(std::io::Error::other(e));
+        }
     }
     let (tx, rx) = channel::channel();
     thread::Builder::new()

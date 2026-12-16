@@ -385,6 +385,43 @@ impl<T: fmt::Display + PartialOrd + Default> fmt::Display for Adjust<T> {
     }
 }
 
+/// Things meowm-shell does, asked for by a binding: meowm passes them on
+/// to the shell as [`crate::Event::Shell`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ShellAction {
+    /// Open (or close) the app launcher.
+    Launcher,
+    /// Open (or close) the notification center.
+    Notifications,
+    /// Open (or close) the power menu.
+    PowerMenu,
+    /// Turn do-not-disturb on or off.
+    DoNotDisturb,
+    /// Close the notification popups (they stay in the center).
+    DismissNotifications,
+}
+
+impl ShellAction {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Launcher => "launcher",
+            Self::Notifications => "notifications",
+            Self::PowerMenu => "power-menu",
+            Self::DoNotDisturb => "do-not-disturb",
+            Self::DismissNotifications => "dismiss-notifications",
+        }
+    }
+
+    pub const ALL: [Self; 5] = [
+        Self::Launcher,
+        Self::Notifications,
+        Self::PowerMenu,
+        Self::DoNotDisturb,
+        Self::DismissNotifications,
+    ];
+}
+
 /// Everything a keybinding, gesture or IPC request can do.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Action {
@@ -436,6 +473,8 @@ pub enum Action {
     PowerOffMonitors,
     /// Suspend the computer.
     Suspend,
+    /// Something meowm-shell does: the launcher, the notification center...
+    Shell(ShellAction),
 }
 
 impl Action {
@@ -471,6 +510,7 @@ impl Action {
             Self::Lock => "lock",
             Self::PowerOffMonitors => "power-off-monitors",
             Self::Suspend => "suspend",
+            Self::Shell(a) => a.as_str(),
         }
     }
 }
@@ -584,7 +624,10 @@ impl FromStr for Action {
             "power-off-monitors" => no_args(Self::PowerOffMonitors),
             "suspend" => no_args(Self::Suspend),
             "" => Err(ParseActionError::new("empty action")),
-            _ => Err(ParseActionError::new(format!("unknown action `{verb}`"))),
+            _ => match ShellAction::ALL.into_iter().find(|a| a.as_str() == verb) {
+                Some(a) => no_args(Self::Shell(a)),
+                None => Err(ParseActionError::new(format!("unknown action `{verb}`"))),
+            },
         }
     }
 }
@@ -640,7 +683,8 @@ impl fmt::Display for Action {
             | Self::MicMute
             | Self::Lock
             | Self::PowerOffMonitors
-            | Self::Suspend => Ok(()),
+            | Self::Suspend
+            | Self::Shell(_) => Ok(()),
         }
     }
 }
@@ -788,6 +832,11 @@ mod tests {
             "media play-pause",
             "media next",
             "media previous",
+            "launcher",
+            "notifications",
+            "power-menu",
+            "do-not-disturb",
+            "dismiss-notifications",
             "brightness +10",
             "brightness 30",
             "lock",

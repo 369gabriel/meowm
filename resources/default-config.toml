@@ -155,11 +155,13 @@ enable = true
 path = "xwayland-satellite"
 
 [shell]
-# meowm-shell draws the bar. meowm starts it, and restarts it if it crashes.
+# meowm-shell draws the bar and its panels. meowm starts it, and restarts it
+# if it crashes.
 enable = true
 path = "meowm-shell"      # a bare name is looked for next to meowm, then in PATH
 font = "sans-serif"       # any installed family, e.g. "Inter"
 font_size = 13.0          # logical pixels
+icon_theme = ""           # app icons (tray, notifications, launcher); empty: GTK's, or a common one
 
 [shell.theme]
 background = "#11111be6"
@@ -168,16 +170,22 @@ dim = "#6c7086"           # empty workspaces, secondary text
 # accent = "#cba6f7"      # active workspace; unset = decoration.border.active
 hover = "#ffffff1a"
 radius = 6.0
+panel = "#181825f5"       # panel background
+panel_radius = 12.0
+surface = "#ffffff12"     # cards, text fields and switches inside panels
+warning = "#f9e2af"       # low battery
+danger = "#f38ba8"        # critical battery, confirming a power off
 
 [shell.bar]
 enable = true
 position = "top"          # or "bottom"
 height = 30
 outputs = []              # monitors with a bar; empty = all
-# Modules: workspaces, layout, title, clock
+# Modules: workspaces, layout, title, clock, tray, network, bluetooth,
+# audio, battery, notifications, power
 left = ["workspaces", "layout", "title"]
 center = ["clock"]
-right = []
+right = ["tray", "network", "bluetooth", "audio", "battery", "notifications", "power"]
 padding = 6
 spacing = 12
 
@@ -189,6 +197,59 @@ max_length = 80
 
 [shell.clock]
 format = "%a %d %b  %H:%M"   # strftime; add %S to tick every second
+
+[shell.network]
+# Click it to join a Wi-Fi network (NetworkManager).
+ssid = false              # the network's name next to the icon
+agent = true              # ask for Wi-Fi passwords when NetworkManager needs them
+
+[shell.tray]
+# Apps' tray icons. Click one, right click for its menu, scroll on it.
+passive = false           # also show icons that have nothing to say
+
+[shell.notifications]
+# meowm-shell is the notification daemon: popups, and a notification center
+# (click the bell). Clicking a popup runs its default action.
+enable = true             # turn off to use another daemon (mako, dunst...)
+position = "top-right"    # top-left, top-center, bottom-right, bottom-left, bottom-center
+output = ""               # monitor for popups; empty = the focused one
+width = 360
+max_visible = 4           # popups at once
+timeout = 6               # seconds, when the app doesn't say; 0 = until closed
+timeout_low = 4
+timeout_critical = 0      # critical ones ignore the app's timeout
+history = 50              # kept in the center; 0 = none
+body_lines = 4            # body text lines in a popup
+do_not_disturb = false    # start with only critical notifications popping up
+
+[shell.launcher]
+# The `launcher` action (Mod+R): type to search installed apps, Enter or a
+# click to start one, Escape to close. Up/Down (or Tab) move.
+width = 560
+rows = 8                  # results shown at once
+frecency = true           # apps you open often and lately come first
+terminal = []             # for apps that need one; empty = general.terminal -e
+
+[shell.bluetooth]
+# Click it to connect, pair (and right click a paired device to forget it).
+agent = true              # confirm pairing codes in the shell
+
+[shell.audio]
+# Click it for speakers, microphones and each app's volume; scroll to change
+# the volume, right click to mute.
+percent = true            # the number next to the icon
+step = 5                  # percent per scroll step (stops at 100%)
+
+[shell.battery]
+# Click it for the time left and the power profile (with power-profiles-daemon).
+percent = true            # the number next to the icon
+low = 20                  # warning color at or below this, when discharging
+critical = 10             # danger color at or below this
+
+[shell.power]
+# lock, logout (quits meowm), suspend, hibernate (when available), reboot, poweroff
+actions = ["lock", "logout", "suspend", "hibernate", "reboot", "poweroff"]
+confirm = true            # ask before logout, reboot and poweroff
 
 [osd]
 enable = true            # popup for volume and brightness keys
@@ -415,6 +476,14 @@ sensitivity = 1.0        # how far they move per finger distance
 "Ctrl+Print" = { action = "screenshot output", repeat = false }
 "Alt+Print" = { action = "screenshot window", repeat = false }
 "Mod+Alt+L" = { action = "lock", repeat = false }
+
+# meowm-shell: the app launcher, the notification center (and closing the
+# popups, do-not-disturb) and the power menu.
+"Mod+R" = { action = "launcher", repeat = false }
+"Mod+N" = { action = "notifications", repeat = false }
+"Mod+Shift+N" = { action = "dismiss-notifications", repeat = false }
+"Mod+Ctrl+N" = { action = "do-not-disturb", repeat = false }
+"Mod+Ctrl+R" = { action = "power-menu", repeat = false }
 
 # Media keys, handled by meowm itself (no wpctl/playerctl/brightnessctl).
 # They work on the lock screen too.

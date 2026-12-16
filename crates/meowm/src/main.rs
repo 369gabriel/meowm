@@ -22,6 +22,7 @@ mod screencopy;
 mod screenshot;
 mod services;
 mod shaders;
+mod share;
 mod shell;
 mod spawn;
 mod state;
@@ -219,6 +220,7 @@ fn run(config_path: Option<PathBuf>, kind: BackendKind, session: bool) -> anyhow
     // File watch events carry absolute paths.
     let config_path = std::path::absolute(&config_path).unwrap_or(config_path);
     let config_text = std::fs::read_to_string(&config_path).ok();
+    let mut config_error = None;
     let config = match config_watch::load(&config_path) {
         Ok(c) => {
             if config_text.is_none() {
@@ -228,6 +230,7 @@ fn run(config_path: Option<PathBuf>, kind: BackendKind, session: bool) -> anyhow
         }
         Err(err) => {
             warn!("config has errors, using the defaults:\n{}", err.detail);
+            config_error = Some(err);
             Config::default()
         }
     };
@@ -259,6 +262,9 @@ fn run(config_path: Option<PathBuf>, kind: BackendKind, session: bool) -> anyhow
         }
     };
 
+    if let Some(err) = &config_error {
+        state.meow.services.config_problem(Some(err));
+    }
     let _watcher = config_watch::watch(&config_path, &state.meow.loop_handle);
     state
         .meow
@@ -279,18 +285,19 @@ fn run(config_path: Option<PathBuf>, kind: BackendKind, session: bool) -> anyhow
     );
     if session {
         // Services started by systemd or D-Bus (portals, notification
-        // daemons) need to know where the session is.
+        // daemons) need to know where the session is. Portals already
+        // running (from an earlier session) restart to use meowm's: the
+        // wlr one serves screen sharing and must reach this display.
         spawn::spawn(
-            [
-                "dbus-update-activation-environment",
-                "--systemd",
-                "WAYLAND_DISPLAY",
-                "DISPLAY",
-                "XDG_CURRENT_DESKTOP",
-                "XDG_SESSION_TYPE",
-            ]
-            .map(String::from)
-            .to_vec(),
+            vec![
+                "sh".into(),
+                "-c".into(),
+                "dbus-update-activation-environment --systemd WAYLAND_DISPLAY DISPLAY \
+                 XDG_CURRENT_DESKTOP XDG_SESSION_TYPE; \
+                 systemctl --user stop xdg-desktop-portal-wlr.service 2>/dev/null; \
+                 systemctl --user try-restart xdg-desktop-portal.service 2>/dev/null; true"
+                    .into(),
+            ],
             &state.meow,
         );
     }

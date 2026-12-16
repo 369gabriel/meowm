@@ -1,32 +1,47 @@
-//! meowm-shell: meowm's bar (and, later, its panels).
+//! meowm-shell: meowm's bar and its panels (battery, power menu...), the
+//! notification daemon and the app launcher.
 //!
 //! A separate process so a crash in the UI never takes windows down; meowm
 //! starts it and restarts it. It reads the same config file as meowm
-//! (`$MEOWM_CONFIG`), follows the compositor's state over IPC, and draws on
-//! the CPU into shared memory.
+//! (`$MEOWM_CONFIG`), follows the compositor's state over IPC and the
+//! system's over D-Bus, and draws on the CPU into shared memory.
 
 mod bar;
 mod clock;
 mod ipc;
 mod model;
+mod overlay;
+mod panel;
+mod services;
+mod views;
 
-use std::{path::PathBuf, sync::mpsc, time::Duration};
+use std::{
+    path::PathBuf,
+    sync::mpsc,
+    time::{Duration, Instant},
+};
 
-use meowm_config::Config;
-use meowm_ipc::{Action, LayoutTarget, MonitorTarget, WorkspaceTarget};
-use meowm_ui::Text;
+use meowm_config::{
+    Color, Config,
+    shell::{Corner, PowerAction},
+};
+use meowm_ipc::{Action, LayoutTarget, MonitorTarget, ShellAction, WorkspaceTarget};
+use meowm_ui::{Scaled, Text};
 use smithay_client_toolkit::{
     compositor::{CompositorHandler, CompositorState},
-    delegate_compositor, delegate_layer, delegate_output, delegate_pointer, delegate_registry,
-    delegate_seat, delegate_shm,
+    delegate_compositor, delegate_keyboard, delegate_layer, delegate_output, delegate_pointer,
+    delegate_registry, delegate_seat, delegate_shm, delegate_xdg_popup, delegate_xdg_shell,
     output::{OutputHandler, OutputState},
     reexports::{
-        calloop::{EventLoop, LoopHandle, channel},
+        calloop::{
+            EventLoop, LoopHandle, RegistrationToken, channel,
+            timer::{TimeoutAction, Timer},
+        },
         calloop_wayland_source::WaylandSource,
         client::{
             Connection, Dispatch, Proxy, QueueHandle,
             globals::registry_queue_init,
-            protocol::{wl_output, wl_pointer, wl_seat, wl_surface},
+            protocol::{wl_keyboard, wl_output, wl_pointer, wl_seat, wl_surface},
         },
         protocols::wp::{
             cursor_shape::v1::client::wp_cursor_shape_device_v1::{Shape, WpCursorShapeDeviceV1},
@@ -41,13 +56,23 @@ use smithay_client_toolkit::{
     registry_handlers,
     seat::{
         Capability, SeatHandler, SeatState,
+        keyboard::{KeyEvent, KeyboardHandler, Keysym, Modifiers, RawModifiers},
         pointer::{
-            PointerEvent, PointerEventKind, PointerHandler, cursor_shape::CursorShapeManager,
+            AxisScroll, PointerEvent, PointerEventKind, PointerHandler,
+            cursor_shape::CursorShapeManager,
         },
     },
     shell::{
         WaylandSurface,
-        wlr_layer::{LayerShell, LayerShellHandler, LayerSurface, LayerSurfaceConfigure},
+        wlr_layer::{
+            Anchor, KeyboardInteractivity, Layer, LayerShell, LayerShellHandler, LayerSurface,
+            LayerSurfaceConfigure,
+        },
+        xdg::{
+            XdgShell,
+            popup::{Popup, PopupConfigure, PopupHandler},
+            window::{Window, WindowConfigure, WindowHandler},
+        },
     },
     shm::{Shm, ShmHandler},
 };
@@ -56,7 +81,19 @@ use tracing::{error, info, warn};
 use crate::{
     bar::Bar,
     ipc::FromMeowm,
-    model::{Model, Msg},
+    model::{LauncherState, Model, Msg, Note, PanelKind},
+    overlay::{Overlay, Placement},
+    panel::Panel,
+    services::{
+        Command, Services, Update,
+        apps::{AppsRequest, History, Search},
+        audio::AudioCommand,
+        bluetooth::{BtCommand, BtPrompt},
+        network::{NetCommand, Security},
+        notifications::{NotifCommand, Notification, Urgency},
+        tray::TrayCommand,
+    },
+    views::{Look, launcher_view, panel_view, panel_width, popups_view},
 };
 
 /// Left mouse button (linux/input-event-codes.h).
@@ -69,15 +106,39 @@ pub struct App {
     outputs: OutputState,
     compositor: CompositorState,
     layer_shell: LayerShell,
+    xdg: XdgShell,
     shm: Shm,
     viewporter: Option<WpViewporter>,
     fractional: Option<WpFractionalScaleManagerV1>,
     cursor_shape: Option<CursorShapeManager>,
     pointer: Option<(wl_pointer::WlPointer, Option<WpCursorShapeDeviceV1>)>,
+    keyboard: Option<wl_keyboard::WlKeyboard>,
+    /// Control is held.
+    ctrl: bool,
+    wl_seat: Option<wl_seat::WlSeat>,
     /// Smooth-scroll distance not yet turned into a step.
     scroll: f64,
 
     bars: Vec<Bar>,
+    /// The open panel; one at a time.
+    panel: Option<Panel>,
+    /// Notification popups, on one monitor.
+    popups: Option<Overlay>,
+    /// The launcher, while open.
+    launcher: Option<Overlay>,
+    /// Fires when the next popup is due to go.
+    popup_timer: Option<RegistrationToken>,
+    /// The pointer is on the popups: they stay.
+    popups_hovered: bool,
+    /// Launches, for ranking the launcher's results.
+    history: History,
+    search: Search,
+    /// The icon theme and color the services were last given.
+    icon_settings: Option<(String, Color)>,
+    services: Services,
+    debug_panel_done: bool,
+    /// Looking for Bluetooth devices while the panel is open.
+    scanning: bool,
     model: Model,
     config: Config,
     config_path: PathBuf,
@@ -137,6 +198,7 @@ fn run() -> Result<(), String> {
         CompositorState::bind(&globals, &qh).map_err(|e| format!("wl_compositor: {e}"))?;
     let layer_shell =
         LayerShell::bind(&globals, &qh).map_err(|e| format!("no layer shell: {e}"))?;
+    let xdg = XdgShell::bind(&globals, &qh).map_err(|e| format!("no xdg shell: {e}"))?;
     let shm = Shm::bind(&globals, &qh).map_err(|e| format!("wl_shm: {e}"))?;
     let viewporter = globals.bind::<WpViewporter, _, _>(&qh, 1..=1, ()).ok();
     let fractional = globals
@@ -151,13 +213,35 @@ fn run() -> Result<(), String> {
         outputs: OutputState::new(&globals, &qh),
         compositor,
         layer_shell,
+        xdg,
         shm,
         viewporter,
         fractional,
         cursor_shape,
         pointer: None,
+        keyboard: None,
+        ctrl: false,
+        wl_seat: None,
         scroll: 0.0,
         bars: Vec::new(),
+        panel: None,
+        popups: None,
+        launcher: None,
+        popup_timer: None,
+        popups_hovered: false,
+        history: History::load(),
+        search: Search::default(),
+        icon_settings: None,
+        services: Services::start(
+            &handle,
+            services::Agents {
+                network: config.shell.network.agent,
+                bluetooth: config.shell.bluetooth.agent,
+                notifications: config.shell.notifications.enable,
+            },
+        ),
+        debug_panel_done: false,
+        scanning: false,
         model: Model::default(),
         config,
         config_path,
@@ -168,13 +252,16 @@ fn run() -> Result<(), String> {
         clock: clock::Clock::default(),
         exit: None,
     };
+    app.model.do_not_disturb = app.config.shell.notifications.do_not_disturb;
     app.tick_clock();
+    app.icon_settings();
 
     while app.exit.is_none() {
         event_loop
             .dispatch(Duration::from_secs(60), &mut app)
             .map_err(|e| e.to_string())?;
         app.draw();
+        app.debug_panel();
     }
     match app.exit {
         Some(0) | None => Ok(()),
@@ -202,6 +289,9 @@ fn load_config(path: &std::path::Path) -> Option<Config> {
 
 impl App {
     fn on_event(&mut self, event: meowm_ipc::Event) {
+        if let meowm_ipc::Event::Shell(action) = event {
+            return self.shell_action(action);
+        }
         let reload = matches!(event, meowm_ipc::Event::Config(n)
             if self.model.config_generation.is_some_and(|old| old != n));
         if self.model.apply(event) {
@@ -221,8 +311,21 @@ impl App {
         let old = std::mem::replace(&mut self.config, config);
         info!("config reloaded");
         self.text.set_family(&self.config.shell.font);
+        self.icon_settings();
+        let (n_old, n_new) = (&old.shell.notifications, &self.config.shell.notifications);
+        if (n_old.position, n_old.width, &n_old.output)
+            != (n_new.position, n_new.width, &n_new.output)
+        {
+            // Placed again, with the new settings.
+            self.popups = None;
+            self.sync_popups();
+        }
+        if old.shell.launcher != self.config.shell.launcher {
+            self.close_launcher();
+        }
         if old.shell.bar != self.config.shell.bar || old.shell.enable != self.config.shell.enable {
             // Size, edge or monitors changed: start the bars over.
+            self.close_panel();
             self.bars.clear();
         }
         self.tick_clock();
@@ -234,11 +337,63 @@ impl App {
         for bar in &mut self.bars {
             bar.dirty = true;
         }
+        if let Some(p) = &mut self.panel {
+            p.dirty = true;
+        }
+        for o in [&mut self.popups, &mut self.launcher].into_iter().flatten() {
+            o.dirty = true;
+        }
+    }
+
+    fn on_update(&mut self, update: Update) {
+        match update {
+            Update::Battery(b) => self.model.battery = b,
+            Update::Profiles(p) => self.model.profiles = p,
+            Update::Power(c) => self.model.power = c,
+            Update::Audio(a) => self.model.audio = a,
+            Update::Network(n) => self.model.network = n,
+            Update::Prompt(p) => {
+                let new = p.is_some();
+                self.model.prompt = p;
+                if new {
+                    self.model.asking = None;
+                    self.model.password.clear();
+                    self.show_prompt(PanelKind::Network);
+                }
+            }
+            Update::Bluetooth(b) => self.model.bluetooth = b,
+            Update::Tray(items) => self.model.tray = items,
+            Update::TrayMenu { key, menu } => {
+                if let Some(open) = self.model.tray_menu.as_mut().filter(|m| m.key == key) {
+                    open.menu = menu;
+                    open.loaded = true;
+                }
+            }
+            Update::Notification(n) => return self.add_note(*n),
+            Update::NotificationClosed(id) => return self.remove_note(id, None),
+            Update::Apps(apps) => {
+                self.model.apps = apps;
+                self.update_results(true);
+            }
+            Update::BtPrompt(p) => {
+                let new = p.is_some();
+                self.model.bt_prompt = p;
+                if new {
+                    self.model.password.clear();
+                    self.show_prompt(PanelKind::Bluetooth);
+                }
+            }
+        }
+        self.mark_dirty();
     }
 
     fn draw(&mut self) {
         let Self {
             bars,
+            panel,
+            popups,
+            launcher,
+            xdg,
             text,
             model,
             config,
@@ -247,6 +402,760 @@ impl App {
         } = self;
         for bar in bars {
             bar.draw(qh, text, model, config);
+        }
+        if let Some(panel) = panel
+            && panel.wants_draw()
+        {
+            let look = Look::new(config);
+            let view = panel_view(panel.kind, model, config, &look);
+            panel.draw(qh, xdg, text, &view, config);
+        }
+        if let Some(p) = popups
+            && p.wants_draw()
+        {
+            let look = Look::new(config);
+            let top = matches!(
+                config.shell.notifications.position,
+                Corner::TopLeft | Corner::TopCenter | Corner::TopRight
+            );
+            let view = popups_view(model, config, &look, top);
+            p.draw(qh, text, &view, Color::rgba(0, 0, 0, 0), 0.0, 4000);
+        }
+        if let Some(l) = launcher
+            && l.wants_draw()
+        {
+            let look = Look::new(config);
+            let view = launcher_view(model, config, &look);
+            let theme = &config.shell.theme;
+            l.draw(qh, text, &view, theme.panel, theme.panel_radius, 4000);
+        }
+    }
+
+    /// Opens `kind`'s panel under `anchor` (physical pixels) on bar `i`.
+    fn open_panel(&mut self, kind: PanelKind, i: usize, anchor: meowm_ui::Rect, serial: u32) {
+        // Closing what's open forgets the tray menu this one is to show.
+        let menu = self.model.tray_menu.take();
+        self.close_panel();
+        if kind == PanelKind::Tray {
+            self.model.tray_menu = menu;
+        }
+        if kind == PanelKind::Notifications {
+            for n in &mut self.model.notes {
+                n.seen = true;
+            }
+            self.model.center_offset = 0;
+            // They are all in the center, and would cover it.
+            self.dismiss_popups();
+        }
+        let bar = &self.bars[i];
+        let scale = bar.scale();
+        let look = Look::new(&self.config);
+        let view = panel_view(kind, &self.model, &self.config, &look);
+        let (_, h) = meowm_ui::measure(
+            &mut Scaled {
+                text: &mut self.text,
+                scale,
+            },
+            &view,
+            scale,
+        );
+        // Room below (or above) the bar, with a margin.
+        let screen = self
+            .outputs
+            .info(&bar.output)
+            .and_then(|i| i.logical_size)
+            .map_or(800, |(_, h)| h.max(1) as u32);
+        let max = screen
+            .saturating_sub(self.config.shell.bar.height + 24)
+            .max(100);
+        self.panel = Panel::open(
+            &self.qh,
+            &self.compositor,
+            &self.xdg,
+            &self.shm,
+            self.viewporter.as_ref(),
+            self.wl_seat.as_ref(),
+            serial,
+            bar,
+            anchor,
+            kind,
+            panel_width(kind),
+            (h / scale).ceil() as u32,
+            max,
+            &self.config,
+        );
+        if kind == PanelKind::Network {
+            self.services.send(Command::Net(NetCommand::Scan));
+        }
+        if kind == PanelKind::Bluetooth && self.model.bluetooth.as_ref().is_some_and(|b| b.powered)
+        {
+            self.scanning = true;
+            self.services.send(Command::Bt(BtCommand::Scan(true)));
+        }
+    }
+
+    /// Opens tray item `key`'s menu under `anchor` on bar `i`.
+    fn open_tray_menu(&mut self, key: String, i: usize, anchor: meowm_ui::Rect, serial: u32) {
+        let Some((service, menu)) = self
+            .model
+            .tray
+            .iter()
+            .find(|t| t.key == key)
+            .and_then(|t| Some((t.service.clone(), t.menu.clone()?)))
+        else {
+            return;
+        };
+        self.model.tray_menu = Some(model::TrayMenuState {
+            key: key.clone(),
+            menu: None,
+            loaded: false,
+            path: Vec::new(),
+        });
+        self.open_panel(PanelKind::Tray, i, anchor, serial);
+        self.services
+            .send(Command::Tray(TrayCommand::OpenMenu { key, service, menu }));
+    }
+
+    /// A click on a tray menu entry: a submenu opens in place, anything
+    /// else runs and the menu closes.
+    fn tray_menu_entry(&mut self, id: i32) {
+        let Some(open) = &self.model.tray_menu else {
+            return;
+        };
+        let Some((service, Some(menu))) = self
+            .model
+            .tray
+            .iter()
+            .find(|t| t.key == open.key)
+            .map(|t| (t.service.clone(), t.menu.clone()))
+        else {
+            return;
+        };
+        let level = open.menu.as_ref().map(|root| {
+            open.path.iter().fold(root, |level, step| {
+                level
+                    .children
+                    .iter()
+                    .find(|c| c.id == *step)
+                    .unwrap_or(level)
+            })
+        });
+        let Some(entry) = level.and_then(|l| l.children.iter().find(|c| c.id == id)) else {
+            return;
+        };
+        if entry.children.is_empty() {
+            self.services
+                .send(Command::Tray(TrayCommand::Click { service, menu, id }));
+            self.close_panel();
+        } else {
+            self.services.send(Command::Tray(TrayCommand::AboutToShow {
+                service,
+                menu,
+                id,
+            }));
+            if let Some(open) = &mut self.model.tray_menu {
+                open.path.push(id);
+            }
+        }
+        self.mark_dirty();
+    }
+
+    /// Tells the services which icon theme and color to draw app icons
+    /// with, when that changed.
+    fn icon_settings(&mut self) {
+        let shell = &self.config.shell;
+        let settings = (shell.icon_theme.clone(), shell.theme.foreground);
+        if self.icon_settings.as_ref() == Some(&settings) {
+            return;
+        }
+        let (theme, fg) = settings.clone();
+        self.icon_settings = Some(settings);
+        self.services.send(Command::Tray(TrayCommand::Settings {
+            theme: theme.clone(),
+            fg,
+        }));
+        self.services.send(Command::Notif(NotifCommand::Settings {
+            theme: theme.clone(),
+            fg,
+        }));
+        self.services
+            .send(Command::Apps(AppsRequest::Settings { theme, fg }));
+    }
+
+    /// For development: `MEOWM_SHELL_DEBUG_PANEL=` `battery`, `power`,
+    /// `confirm`, `audio`, `network` or `join` (a password being typed)
+    /// opens that panel on the first bar once it is drawn, without a click.
+    fn debug_panel(&mut self) {
+        if self.debug_panel_done {
+            return;
+        }
+        let Some(name) = std::env::var("MEOWM_SHELL_DEBUG_PANEL").ok() else {
+            self.debug_panel_done = true;
+            return;
+        };
+        if name == "launcher" {
+            if self.bars.first().is_some_and(|b| b.size.is_some()) && !self.model.apps.is_empty() {
+                self.debug_panel_done = true;
+                self.toggle_launcher();
+                if let Ok(q) = std::env::var("MEOWM_SHELL_DEBUG_QUERY") {
+                    if let Some(l) = &mut self.model.launcher {
+                        l.query = q;
+                    }
+                    self.update_results(false);
+                }
+            }
+            return;
+        }
+        let kind = match name.as_str() {
+            "notifications" => PanelKind::Notifications,
+            "battery" => PanelKind::Battery,
+            "audio" => PanelKind::Audio,
+            "network" | "join" => PanelKind::Network,
+            "bluetooth" | "pair" => PanelKind::Bluetooth,
+            "power" | "confirm" => PanelKind::Power,
+            "tray" => {
+                let rect = self.bars.first().and_then(|b| {
+                    b.scene
+                        .regions
+                        .iter()
+                        .find(|r| matches!(r.on_secondary, Some(Msg::TrayMenu(_))))
+                        .map(|r| (r.rect, r.on_secondary.clone()))
+                });
+                if let Some((rect, Some(Msg::TrayMenu(key)))) = rect {
+                    self.debug_panel_done = true;
+                    self.open_tray_menu(key, 0, rect, 0);
+                }
+                return;
+            }
+            _ => {
+                self.debug_panel_done = true;
+                return;
+            }
+        };
+        let rect = self.bars.first().and_then(|b| {
+            b.scene
+                .regions
+                .iter()
+                .find(|r| r.on_click == Some(Msg::Panel(kind)))
+                .map(|r| r.rect)
+        });
+        if let Some(rect) = rect {
+            self.debug_panel_done = true;
+            self.open_panel(kind, 0, rect, 0);
+            if name == "confirm" {
+                self.model.confirm = Some(PowerAction::Poweroff);
+            }
+            if name == "pair" {
+                self.model.bt_prompt = Some(BtPrompt::Confirm {
+                    id: 0,
+                    device: "Headphones".into(),
+                    passkey: Some(123456),
+                });
+            }
+            if name == "join" {
+                self.model.asking = self.model.network.as_ref().and_then(|n| {
+                    n.networks
+                        .iter()
+                        .find(|w| w.known.is_none() && w.security == Security::Psk)
+                        .map(|w| w.ssid.clone())
+                });
+                self.model.password = "hunter22".into();
+            }
+        }
+    }
+
+    fn close_panel(&mut self) {
+        self.panel = None;
+        if self.model.tray_menu.take().is_some() {
+            self.services.send(Command::Tray(TrayCommand::CloseMenu));
+        }
+        self.model.confirm = None;
+        self.model.asking = None;
+        self.model.password.clear();
+        // Closing the panel answers NetworkManager's question too.
+        if let Some(p) = self.model.prompt.take() {
+            self.services.send(Command::Net(NetCommand::Secret {
+                id: p.id,
+                password: None,
+            }));
+        }
+        if let Some(id) = self.model.bt_prompt.take().and_then(|p| p.id()) {
+            self.services
+                .send(Command::Bt(BtCommand::Answer { id, answer: None }));
+        }
+        if self.scanning {
+            self.scanning = false;
+            self.services.send(Command::Bt(BtCommand::Scan(false)));
+        }
+        for bar in &mut self.bars {
+            bar.set_keyboard(false);
+        }
+    }
+
+    /// A service asks something: shows `kind`'s panel on the focused
+    /// monitor's bar, taking the keyboard, unless it is open.
+    fn show_prompt(&mut self, kind: PanelKind) {
+        if self.panel.as_ref().is_some_and(|p| p.kind == kind) {
+            return;
+        }
+        let i = self
+            .bars
+            .iter()
+            .position(|b| self.model.monitor_focused(&b.name))
+            .unwrap_or(0);
+        let Some(bar) = self.bars.get(i) else {
+            return;
+        };
+        let rect = bar
+            .scene
+            .regions
+            .iter()
+            .find(|r| r.on_click == Some(Msg::Panel(kind)))
+            .map(|r| r.rect)
+            .unwrap_or(meowm_ui::Rect {
+                // Without its button: where those panels usually hang.
+                x: match kind {
+                    PanelKind::Notifications | PanelKind::Power => bar.scene.size.0 - 1.0,
+                    _ => bar.scene.size.0 / 2.0,
+                },
+                ..Default::default()
+            });
+        // Opening closes what is open, which would answer the question.
+        let prompt = self.model.prompt.take();
+        let bt_prompt = self.model.bt_prompt.take();
+        self.open_panel(kind, i, rect, 0);
+        self.model.prompt = prompt;
+        self.model.bt_prompt = bt_prompt;
+        self.bars[i].set_keyboard(true);
+    }
+
+    /// A binding meowm passed on.
+    fn shell_action(&mut self, action: ShellAction) {
+        match action {
+            ShellAction::Launcher => self.toggle_launcher(),
+            ShellAction::Notifications => self.toggle_panel(PanelKind::Notifications),
+            ShellAction::PowerMenu => self.toggle_panel(PanelKind::Power),
+            ShellAction::DoNotDisturb => self.run(Msg::DoNotDisturb(!self.model.do_not_disturb)),
+            ShellAction::DismissNotifications => self.dismiss_popups(),
+        }
+    }
+
+    /// Opens `kind`'s panel on the focused monitor (or closes it).
+    fn toggle_panel(&mut self, kind: PanelKind) {
+        if self.panel.as_ref().is_some_and(|p| p.kind == kind) {
+            return self.close_panel();
+        }
+        self.close_launcher();
+        if self.bars.is_empty() {
+            warn!("panels hang from the bar, and there is none");
+            return;
+        }
+        self.show_prompt(kind);
+    }
+
+    /// The focused monitor: its output and logical size.
+    fn focused_output(&self) -> Option<(wl_output::WlOutput, i32, (i32, i32))> {
+        let name = self
+            .model
+            .workspaces
+            .iter()
+            .find(|w| w.focused)
+            .map(|w| w.output.clone());
+        self.output_named(name.as_deref().unwrap_or(""))
+            .or_else(|| self.output_named(""))
+    }
+
+    /// The output with this connector or description (any, for "").
+    fn output_named(&self, name: &str) -> Option<(wl_output::WlOutput, i32, (i32, i32))> {
+        self.outputs.outputs().find_map(|o| {
+            let info = self.outputs.info(&o)?;
+            let connector = info.name.clone()?;
+            let matches = name.is_empty()
+                || connector.eq_ignore_ascii_case(name)
+                || self
+                    .model
+                    .description(&connector)
+                    .is_some_and(|d| d.eq_ignore_ascii_case(name));
+            matches.then(|| {
+                let size = info.logical_size.unwrap_or((1920, 1080));
+                (o.clone(), info.scale_factor, size)
+            })
+        })
+    }
+
+    // ------------------------------------------------------- launcher --
+
+    fn toggle_launcher(&mut self) {
+        if self.launcher.is_some() {
+            return self.close_launcher();
+        }
+        self.close_panel();
+        let Some((output, scale, (_, h))) = self.focused_output() else {
+            return;
+        };
+        let place = Placement {
+            namespace: "meowm-launcher",
+            layer: Layer::Overlay,
+            anchor: Anchor::TOP,
+            margin: (h / 6, 0, 0, 0),
+            keyboard: KeyboardInteractivity::Exclusive,
+            width: self.config.shell.launcher.width,
+        };
+        self.launcher = Overlay::new(
+            &self.qh,
+            &self.compositor,
+            &self.layer_shell,
+            &self.shm,
+            self.viewporter.as_ref(),
+            self.fractional.as_ref(),
+            &output,
+            scale,
+            &place,
+        );
+        if self.launcher.is_none() {
+            return;
+        }
+        self.model.launcher = Some(LauncherState::default());
+        // New apps show up when it opens.
+        self.services.send(Command::Apps(AppsRequest::Scan));
+        self.update_results(false);
+    }
+
+    fn close_launcher(&mut self) {
+        self.launcher = None;
+        self.model.launcher = None;
+    }
+
+    /// Searches again; `keep`: the selection stays where it was.
+    fn update_results(&mut self, keep: bool) {
+        let rows = self.config.shell.launcher.rows;
+        let history = self.config.shell.launcher.frecency.then_some(&self.history);
+        let Some(l) = &mut self.model.launcher else {
+            return;
+        };
+        l.results = self.search.run(&self.model.apps, &l.query, history);
+        if keep {
+            l.selected = l.selected.min(l.results.len().saturating_sub(1));
+        } else {
+            l.selected = 0;
+            l.offset = 0;
+        }
+        l.show_selected(rows);
+        if let Some(o) = &mut self.launcher {
+            o.dirty = true;
+        }
+    }
+
+    /// Starts `apps[i]` through meowm (which sets up its environment).
+    fn launch(&mut self, i: usize) {
+        let Some(app) = self.model.apps.get(i).cloned() else {
+            return;
+        };
+        let mut argv = app.exec.clone();
+        if app.terminal {
+            let mut term = self.config.shell.launcher.terminal.clone();
+            if term.is_empty() {
+                term = meowm_ipc::split_command_line(&self.config.general.terminal)
+                    .unwrap_or_default();
+                term.push("-e".into());
+            }
+            term.extend(argv);
+            argv = term;
+        }
+        if let Some(dir) = &app.path {
+            let mut sh: Vec<String> = ["sh", "-c", "cd \"$1\" && shift && exec \"$@\"", "sh"]
+                .map(String::from)
+                .into();
+            sh.push(dir.clone());
+            sh.extend(argv);
+            argv = sh;
+        }
+        info!("starting {} ({})", app.name, app.id);
+        self.history.record(&app.id);
+        self.close_launcher();
+        self.send(vec![Action::Spawn(argv)]);
+    }
+
+    fn launcher_key(&mut self, event: KeyEvent) {
+        let rows = self.config.shell.launcher.rows;
+        let ctrl = self.ctrl;
+        let Some(l) = &mut self.model.launcher else {
+            return;
+        };
+        let mut searched = false;
+        match event.keysym {
+            Keysym::Escape => return self.close_launcher(),
+            Keysym::Return | Keysym::KP_Enter => {
+                if let Some(&i) = l.results.get(l.selected) {
+                    self.launch(i);
+                }
+                return;
+            }
+            Keysym::Down | Keysym::KP_Down | Keysym::Tab => l.step(1, rows),
+            Keysym::Up | Keysym::KP_Up | Keysym::ISO_Left_Tab => l.step(-1, rows),
+            Keysym::n | Keysym::j if ctrl => l.step(1, rows),
+            Keysym::p | Keysym::k if ctrl => l.step(-1, rows),
+            Keysym::Page_Down | Keysym::KP_Page_Down => {
+                l.selected = (l.selected + rows).min(l.results.len().saturating_sub(1));
+                l.show_selected(rows);
+            }
+            Keysym::Page_Up | Keysym::KP_Page_Up => {
+                l.selected = l.selected.saturating_sub(rows);
+                l.show_selected(rows);
+            }
+            Keysym::BackSpace | Keysym::w if ctrl => {
+                // The last word.
+                let t = l.query.trim_end().len();
+                l.query.truncate(t);
+                let cut = l.query.rfind(char::is_whitespace).map_or(0, |i| i + 1);
+                l.query.truncate(cut);
+                searched = true;
+            }
+            Keysym::u if ctrl => {
+                l.query.clear();
+                searched = true;
+            }
+            Keysym::BackSpace => {
+                l.query.pop();
+                searched = true;
+            }
+            _ => {
+                let text = event.utf8.unwrap_or_default();
+                if ctrl || text.is_empty() || text.chars().any(char::is_control) {
+                    return;
+                }
+                l.query.push_str(&text);
+                searched = true;
+            }
+        }
+        if searched {
+            self.update_results(false);
+        } else if let Some(o) = &mut self.launcher {
+            o.dirty = true;
+        }
+    }
+
+    // -------------------------------------------------- notifications --
+
+    fn add_note(&mut self, n: Notification) {
+        let cfg = &self.config.shell.notifications;
+        let critical = n.urgency == Urgency::Critical;
+        let ms: u64 = match n.urgency {
+            // Critical ones stay as the config says, whatever the app asks.
+            Urgency::Critical => u64::from(cfg.timeout_critical) * 1000,
+            _ if n.expire_timeout > 0 => n.expire_timeout as u64,
+            _ if n.expire_timeout == 0 => 0,
+            Urgency::Low => u64::from(cfg.timeout_low) * 1000,
+            Urgency::Normal => u64::from(cfg.timeout) * 1000,
+        };
+        let deadline = (ms > 0).then(|| Instant::now() + Duration::from_millis(ms));
+        let center = self
+            .panel
+            .as_ref()
+            .is_some_and(|p| p.kind == PanelKind::Notifications);
+        // With the center open, it shows there instead.
+        let popup = !center && (critical || !self.model.do_not_disturb);
+        let replaced = self.model.notes.iter().position(|x| x.n.id == n.id);
+        if let Some(i) = replaced {
+            self.model.notes.remove(i);
+        }
+        self.model.notes.insert(
+            0,
+            Note {
+                n,
+                popup,
+                deadline,
+                seen: center,
+            },
+        );
+        // Past the popups shown at once, older ones go to the center.
+        let max = cfg.max_visible;
+        for note in self.model.notes.iter_mut().filter(|n| n.popup).skip(max) {
+            note.popup = false;
+        }
+        self.notes_changed();
+    }
+
+    /// Forgets notification `id`, telling its app why (`None`: the app
+    /// closed it itself).
+    fn remove_note(&mut self, id: u32, reason: Option<u32>) {
+        let before = self.model.notes.len();
+        self.model.notes.retain(|n| n.n.id != id);
+        if let Some(reason) = reason
+            && self.model.notes.len() != before
+        {
+            self.services
+                .send(Command::Notif(NotifCommand::Closed { id, reason }));
+        }
+        self.notes_changed();
+    }
+
+    /// Drops what the center doesn't keep, then updates the popups.
+    fn notes_changed(&mut self) {
+        let cap = self.config.shell.notifications.history;
+        let mut kept = 0;
+        let mut gone = Vec::new();
+        self.model.notes.retain(|n| {
+            if n.popup {
+                return true;
+            }
+            let keep = !n.n.transient && kept < cap;
+            if keep {
+                kept += 1;
+            } else {
+                gone.push(n.n.id);
+            }
+            keep
+        });
+        for id in gone {
+            self.services
+                .send(Command::Notif(NotifCommand::Closed { id, reason: 1 }));
+        }
+        let n = self.model.notes.len();
+        self.model.center_offset = self.model.center_offset.min(n.saturating_sub(1));
+        self.sync_popups();
+        self.arm_popup_timer();
+        self.mark_dirty();
+    }
+
+    /// Closes the popups; the notifications stay in the center.
+    fn dismiss_popups(&mut self) {
+        for n in &mut self.model.notes {
+            n.popup = false;
+        }
+        self.notes_changed();
+    }
+
+    /// Creates the popups' surface when there are some, and drops it when
+    /// there are none.
+    fn sync_popups(&mut self) {
+        if !self.model.notes.iter().any(|n| n.popup) {
+            self.popups = None;
+            self.popups_hovered = false;
+            return;
+        }
+        if let Some(p) = &mut self.popups {
+            p.dirty = true;
+            return;
+        }
+        let cfg = &self.config.shell.notifications;
+        let Some((output, scale, _)) = self
+            .output_named(&cfg.output)
+            .filter(|_| !cfg.output.is_empty())
+            .or_else(|| self.focused_output())
+        else {
+            return;
+        };
+        let m = 10;
+        let (anchor, margin) = match cfg.position {
+            Corner::TopRight => (Anchor::TOP | Anchor::RIGHT, (m, m, 0, 0)),
+            Corner::TopCenter => (Anchor::TOP, (m, 0, 0, 0)),
+            Corner::TopLeft => (Anchor::TOP | Anchor::LEFT, (m, 0, 0, m)),
+            Corner::BottomRight => (Anchor::BOTTOM | Anchor::RIGHT, (0, m, m, 0)),
+            Corner::BottomCenter => (Anchor::BOTTOM, (0, 0, m, 0)),
+            Corner::BottomLeft => (Anchor::BOTTOM | Anchor::LEFT, (0, 0, m, m)),
+        };
+        let place = Placement {
+            namespace: "meowm-notifications",
+            layer: Layer::Top,
+            anchor,
+            margin,
+            keyboard: KeyboardInteractivity::None,
+            width: cfg.width,
+        };
+        self.popups = Overlay::new(
+            &self.qh,
+            &self.compositor,
+            &self.layer_shell,
+            &self.shm,
+            self.viewporter.as_ref(),
+            self.fractional.as_ref(),
+            &output,
+            scale,
+            &place,
+        );
+    }
+
+    /// Wakes up when the next popup is due to go.
+    fn arm_popup_timer(&mut self) {
+        if let Some(t) = self.popup_timer.take() {
+            self.handle.remove(t);
+        }
+        if self.popups_hovered {
+            // They wait for the pointer to leave.
+            return;
+        }
+        let Some(next) = self
+            .model
+            .notes
+            .iter()
+            .filter(|n| n.popup)
+            .filter_map(|n| n.deadline)
+            .min()
+        else {
+            return;
+        };
+        let delay = next.saturating_duration_since(Instant::now()) + Duration::from_millis(5);
+        self.popup_timer = self
+            .handle
+            .insert_source(Timer::from_duration(delay), |_, _, app| {
+                app.popup_timer = None;
+                app.expire_popups();
+                TimeoutAction::Drop
+            })
+            .ok();
+    }
+
+    fn expire_popups(&mut self) {
+        if self.popups_hovered {
+            return;
+        }
+        let now = Instant::now();
+        for n in &mut self.model.notes {
+            if n.popup && n.deadline.is_some_and(|d| d <= now) {
+                n.popup = false;
+            }
+        }
+        self.notes_changed();
+    }
+
+    /// The pointer left the popups: they go a bit after their time.
+    fn popups_left(&mut self) {
+        self.popups_hovered = false;
+        let soon = Instant::now() + Duration::from_millis(1500);
+        for n in &mut self.model.notes {
+            if let Some(d) = &mut n.deadline {
+                *d = (*d).max(soon);
+            }
+        }
+        self.arm_popup_timer();
+    }
+
+    /// Runs a notification's action; it closes unless it is resident.
+    fn invoke(&mut self, id: u32, action: String) {
+        let resident = self
+            .model
+            .notes
+            .iter()
+            .find(|n| n.n.id == id)
+            .is_some_and(|n| n.n.resident);
+        self.services
+            .send(Command::Notif(NotifCommand::Invoke { id, action }));
+        if resident {
+            if let Some(n) = self.model.notes.iter_mut().find(|n| n.n.id == id) {
+                n.popup = false;
+            }
+            self.notes_changed();
+        } else {
+            self.remove_note(id, Some(2));
+        }
+        // Whatever it opens should be seen.
+        if self
+            .panel
+            .as_ref()
+            .is_some_and(|p| p.kind == PanelKind::Notifications)
+        {
+            self.close_panel();
         }
     }
 
@@ -307,10 +1216,44 @@ impl App {
         }
     }
 
+    /// The popups or the launcher, by surface.
+    fn overlay_for_surface(&mut self, surface: &wl_surface::WlSurface) -> Option<&mut Overlay> {
+        [&mut self.popups, &mut self.launcher]
+            .into_iter()
+            .flatten()
+            .find(|o| o.layer.wl_surface() == surface)
+    }
+
     fn bar_for_surface(&mut self, surface: &wl_surface::WlSurface) -> Option<&mut Bar> {
         self.bars
             .iter_mut()
             .find(|b| b.layer.wl_surface() == surface)
+    }
+
+    fn send(&self, actions: Vec<Action>) {
+        if self.actions.send(actions).is_err() {
+            warn!("the IPC connection for actions is gone");
+        }
+    }
+
+    fn power(&mut self, action: PowerAction) {
+        self.close_panel();
+        match action {
+            PowerAction::Lock => self.send(vec![Action::Lock]),
+            PowerAction::Logout => self.send(vec![Action::Quit]),
+            PowerAction::Suspend => self
+                .services
+                .send(Command::Power(services::power::Action::Suspend)),
+            PowerAction::Hibernate => self
+                .services
+                .send(Command::Power(services::power::Action::Hibernate)),
+            PowerAction::Reboot => self
+                .services
+                .send(Command::Power(services::power::Action::Reboot)),
+            PowerAction::Poweroff => self
+                .services
+                .send(Command::Power(services::power::Action::PowerOff)),
+        }
     }
 
     fn run(&mut self, msg: Msg) {
@@ -336,10 +1279,355 @@ impl App {
                     LayoutTarget::Prev
                 }),
             ],
+            // Opened by the pointer handler, which knows where and the serial.
+            Msg::Panel(_) | Msg::TrayMenu(_) => return,
+            Msg::TrayClick(key) => {
+                if let Some(item) = self.model.tray.iter().find(|i| i.key == key) {
+                    self.services.send(Command::Tray(TrayCommand::Activate {
+                        service: item.service.clone(),
+                        path: item.path.clone(),
+                    }));
+                }
+                return;
+            }
+            Msg::TrayScroll { key, up } => {
+                if let Some(item) = self.model.tray.iter().find(|i| i.key == key) {
+                    self.services.send(Command::Tray(TrayCommand::Scroll {
+                        service: item.service.clone(),
+                        path: item.path.clone(),
+                        // One wheel notch, as Qt counts it; up is positive.
+                        delta: if up { 120 } else { -120 },
+                    }));
+                }
+                return;
+            }
+            Msg::TrayMenuEntry(id) => return self.tray_menu_entry(id),
+            Msg::TrayMenuBack => {
+                if let Some(m) = &mut self.model.tray_menu {
+                    m.path.pop();
+                }
+                self.mark_dirty();
+                return;
+            }
+            Msg::SetProfile(p) => {
+                // Shown at once; the daemon's change confirms it.
+                if let Some(profiles) = &mut self.model.profiles {
+                    profiles.active = p.clone();
+                }
+                self.mark_dirty();
+                return self.services.send(Command::SetProfile(p));
+            }
+            Msg::Power(a) => {
+                if self.config.shell.power.confirm && views::needs_confirm(a) {
+                    self.model.confirm = Some(a);
+                    self.mark_dirty();
+                    return;
+                }
+                return self.power(a);
+            }
+            Msg::Confirm => {
+                if let Some(a) = self.model.confirm.take() {
+                    self.power(a);
+                }
+                return;
+            }
+            Msg::Cancel => {
+                self.model.confirm = None;
+                self.mark_dirty();
+                return;
+            }
+            Msg::Audio(c) => {
+                // Shown at once, so sliders follow the pointer.
+                if let Some(a) = &mut self.model.audio {
+                    a.apply(&c);
+                }
+                self.mark_dirty();
+                return self.services.send(Command::Audio(c));
+            }
+            Msg::VolumeStep { up } => {
+                let Some(sink) = self.model.audio.as_ref().and_then(|a| a.sink()) else {
+                    return;
+                };
+                let step = self.config.shell.audio.step as f32 / 100.0;
+                // Steps stop at 100%, and land on multiples of the step.
+                let now = (sink.volume / step).round() * step;
+                let v = if up {
+                    (now + step).min(sink.volume.max(1.0))
+                } else {
+                    (now - step).max(0.0)
+                };
+                let c = AudioCommand::SinkVolume(sink.name.clone(), v);
+                return self.run(Msg::Audio(c));
+            }
+            Msg::Wifi(on) => {
+                if let Some(n) = &mut self.model.network {
+                    n.wifi_enabled = on;
+                }
+                self.mark_dirty();
+                return self.services.send(Command::Net(NetCommand::SetWifi(on)));
+            }
+            Msg::Join(ssid) => {
+                let Some(net) = &self.model.network else {
+                    return;
+                };
+                let (Some(device), Some(w)) = (
+                    net.wifi_device.clone(),
+                    net.networks.iter().find(|w| w.ssid == ssid).cloned(),
+                ) else {
+                    return;
+                };
+                if w.known.is_some() || w.security == Security::Open {
+                    self.model.asking = None;
+                    self.services.send(Command::Net(NetCommand::Connect {
+                        device,
+                        network: w,
+                        password: None,
+                    }));
+                } else {
+                    self.model.asking = Some(ssid);
+                    self.model.password.clear();
+                }
+                self.mark_dirty();
+                return;
+            }
+            Msg::Disconnect => {
+                if let Some(device) = self
+                    .model
+                    .network
+                    .as_ref()
+                    .and_then(|n| n.wifi_device.clone())
+                {
+                    self.services
+                        .send(Command::Net(NetCommand::Disconnect { device }));
+                }
+                return;
+            }
+            Msg::Submit if matches!(self.model.bt_prompt, Some(BtPrompt::Enter { .. })) => {
+                if let Some(id) = self.model.bt_prompt.take().and_then(|p| p.id()) {
+                    let answer = Some(std::mem::take(&mut self.model.password));
+                    self.services
+                        .send(Command::Bt(BtCommand::Answer { id, answer }));
+                }
+                self.mark_dirty();
+                return;
+            }
+            Msg::Submit => {
+                if !views::password_ok(&self.model.password) {
+                    return;
+                }
+                let password = std::mem::take(&mut self.model.password);
+                if let Some(p) = self.model.prompt.take() {
+                    self.services.send(Command::Net(NetCommand::Secret {
+                        id: p.id,
+                        password: Some(password),
+                    }));
+                } else if let Some(ssid) = self.model.asking.take()
+                    && let Some(net) = &self.model.network
+                    && let Some(device) = net.wifi_device.clone()
+                    && let Some(w) = net.networks.iter().find(|w| w.ssid == ssid)
+                {
+                    self.services.send(Command::Net(NetCommand::Connect {
+                        device,
+                        network: w.clone(),
+                        password: Some(password),
+                    }));
+                }
+                self.mark_dirty();
+                return;
+            }
+            Msg::CancelPrompt if self.model.bt_prompt.is_some() => {
+                if let Some(id) = self.model.bt_prompt.take().and_then(|p| p.id()) {
+                    self.services
+                        .send(Command::Bt(BtCommand::Answer { id, answer: None }));
+                }
+                self.model.password.clear();
+                self.mark_dirty();
+                return;
+            }
+            Msg::CancelPrompt => {
+                if let Some(p) = self.model.prompt.take() {
+                    self.services.send(Command::Net(NetCommand::Secret {
+                        id: p.id,
+                        password: None,
+                    }));
+                }
+                self.model.asking = None;
+                self.model.password.clear();
+                self.mark_dirty();
+                return;
+            }
+            Msg::FocusField => return,
+            Msg::BtAnswer(yes) => {
+                if let Some(id) = self.model.bt_prompt.take().and_then(|p| p.id()) {
+                    let answer = yes.then(String::new);
+                    self.services
+                        .send(Command::Bt(BtCommand::Answer { id, answer }));
+                }
+                self.mark_dirty();
+                return;
+            }
+            Msg::BtPower(on) => {
+                if let Some(b) = &mut self.model.bluetooth {
+                    b.powered = on;
+                }
+                self.mark_dirty();
+                self.services.send(Command::Bt(BtCommand::Power(on)));
+                if on
+                    && self
+                        .panel
+                        .as_ref()
+                        .is_some_and(|p| p.kind == PanelKind::Bluetooth)
+                {
+                    self.scanning = true;
+                    self.services.send(Command::Bt(BtCommand::Scan(true)));
+                }
+                return;
+            }
+            Msg::NoteClick(id) => {
+                let Some(note) = self.model.notes.iter_mut().find(|n| n.n.id == id) else {
+                    return;
+                };
+                if note.n.default_action {
+                    return self.invoke(id, "default".into());
+                }
+                note.popup = false;
+                return self.notes_changed();
+            }
+            Msg::NoteAction { id, action } => return self.invoke(id, action),
+            Msg::NoteDismiss(id) => return self.remove_note(id, Some(2)),
+            Msg::ClearNotes => {
+                let ids: Vec<u32> = self.model.notes.iter().map(|n| n.n.id).collect();
+                for id in ids {
+                    self.remove_note(id, Some(2));
+                }
+                return;
+            }
+            Msg::DoNotDisturb(on) => {
+                self.model.do_not_disturb = on;
+                if on {
+                    for n in &mut self.model.notes {
+                        if n.n.urgency != Urgency::Critical {
+                            n.popup = false;
+                        }
+                    }
+                }
+                return self.notes_changed();
+            }
+            Msg::CenterScroll { down } => {
+                let max = self.model.notes.len().saturating_sub(1);
+                let o = &mut self.model.center_offset;
+                *o = if down {
+                    (*o + 1).min(max)
+                } else {
+                    o.saturating_sub(1)
+                };
+                self.mark_dirty();
+                return;
+            }
+            Msg::Launch(i) => return self.launch(i),
+            Msg::LauncherScroll { down } => {
+                let rows = self.config.shell.launcher.rows;
+                if let Some(l) = &mut self.model.launcher {
+                    l.scroll(if down { 1 } else { -1 }, rows);
+                }
+                if let Some(o) = &mut self.launcher {
+                    o.dirty = true;
+                }
+                return;
+            }
+            Msg::BtConnect(p) => return self.services.send(Command::Bt(BtCommand::Connect(p))),
+            Msg::BtDisconnect(p) => {
+                return self.services.send(Command::Bt(BtCommand::Disconnect(p)));
+            }
+            Msg::BtForget(p) => return self.services.send(Command::Bt(BtCommand::Forget(p))),
         };
-        if self.actions.send(actions).is_err() {
-            warn!("the IPC connection for actions is gone");
+        self.send(actions);
+    }
+
+    /// Wheel notches, or touchpad distance in steps of 30 px.
+    fn scroll_steps(&mut self, vertical: &AxisScroll) -> i32 {
+        let steps = if vertical.value120 != 0 {
+            self.scroll += f64::from(vertical.value120) / 120.0;
+            let s = self.scroll.trunc();
+            self.scroll -= s;
+            s as i32
+        } else if vertical.discrete != 0 {
+            vertical.discrete
+        } else {
+            self.scroll += vertical.absolute / 30.0;
+            let s = self.scroll.trunc();
+            self.scroll -= s;
+            s as i32
+        };
+        if vertical.stop {
+            self.scroll = 0.0;
         }
+        steps
+    }
+
+    fn is_panel(&self, surface: &wl_surface::WlSurface) -> bool {
+        self.panel
+            .as_ref()
+            .is_some_and(|p| p.popup.wl_surface() == surface)
+    }
+
+    fn key(&mut self, event: KeyEvent) {
+        if self.model.launcher.is_some() {
+            return self.launcher_key(event);
+        }
+        if self.panel.is_none() {
+            return;
+        }
+        if self.model.prompt.is_some()
+            || self.model.asking.is_some()
+            || matches!(self.model.bt_prompt, Some(BtPrompt::Enter { .. }))
+        {
+            return self.type_password(event);
+        }
+        if self.model.bt_prompt.is_some() {
+            match event.keysym {
+                Keysym::Escape => self.run(Msg::CancelPrompt),
+                Keysym::Return | Keysym::KP_Enter => self.run(Msg::BtAnswer(true)),
+                _ => {}
+            }
+            return;
+        }
+        let confirming = self.model.confirm.is_some();
+        match event.keysym {
+            Keysym::Escape if confirming => self.run(Msg::Cancel),
+            Keysym::Escape => self.close_panel(),
+            Keysym::Return | Keysym::KP_Enter if confirming => self.run(Msg::Confirm),
+            _ => {}
+        }
+    }
+
+    fn type_password(&mut self, event: KeyEvent) {
+        let p = &mut self.model.password;
+        match event.keysym {
+            Keysym::Escape => return self.run(Msg::CancelPrompt),
+            Keysym::Return | Keysym::KP_Enter => return self.run(Msg::Submit),
+            Keysym::BackSpace if self.ctrl => p.clear(),
+            Keysym::BackSpace => {
+                p.pop();
+            }
+            Keysym::u if self.ctrl => p.clear(),
+            _ => {
+                let text = event.utf8.unwrap_or_default();
+                if text.chars().any(char::is_control) || p.chars().count() >= 63 {
+                    return;
+                }
+                // Passkeys are numbers.
+                if matches!(
+                    self.model.bt_prompt,
+                    Some(BtPrompt::Enter { numeric: true, .. })
+                ) && !text.chars().all(|c| c.is_ascii_digit())
+                {
+                    return;
+                }
+                p.push_str(&text);
+            }
+        }
+        self.mark_dirty();
     }
 
     /// Updates the clock text and sets the timer for its next change.
@@ -369,6 +1657,12 @@ impl CompositorHandler for App {
             bar.scale120 = factor.max(1) as u32 * 120;
             bar.dirty = true;
         }
+        if let Some(o) = self.overlay_for_surface(surface)
+            && !fractional
+        {
+            o.scale120 = factor.max(1) as u32 * 120;
+            o.dirty = true;
+        }
     }
 
     fn transform_changed(
@@ -389,6 +1683,14 @@ impl CompositorHandler for App {
     ) {
         if let Some(bar) = self.bar_for_surface(surface) {
             bar.frame_pending = false;
+        }
+        if let Some(o) = self.overlay_for_surface(surface) {
+            o.frame_pending = false;
+        }
+        if let Some(p) = &mut self.panel
+            && p.popup.wl_surface() == surface
+        {
+            p.frame_pending = false;
         }
     }
 
@@ -431,6 +1733,14 @@ impl OutputHandler for App {
         output: wl_output::WlOutput,
     ) {
         self.bars.retain(|b| b.output != output);
+        if self.launcher.as_ref().is_some_and(|l| l.output == output) {
+            self.close_launcher();
+        }
+        if self.popups.as_ref().is_some_and(|p| p.output == output) {
+            self.popups = None;
+            self.popups_hovered = false;
+            self.sync_popups();
+        }
     }
 }
 
@@ -438,6 +1748,13 @@ impl LayerShellHandler for App {
     fn closed(&mut self, _: &Connection, _: &QueueHandle<Self>, layer: &LayerSurface) {
         // The monitor went away; a new bar comes with the next output event.
         self.bars.retain(|b| &b.layer != layer);
+        if self.launcher.as_ref().is_some_and(|l| &l.layer == layer) {
+            self.close_launcher();
+        }
+        if self.popups.as_ref().is_some_and(|p| &p.layer == layer) {
+            self.popups = None;
+            self.popups_hovered = false;
+        }
     }
 
     fn configure(
@@ -448,6 +1765,16 @@ impl LayerShellHandler for App {
         configure: LayerSurfaceConfigure,
         _: u32,
     ) {
+        if let Some(o) = [&mut self.popups, &mut self.launcher]
+            .into_iter()
+            .flatten()
+            .find(|o| &o.layer == layer)
+        {
+            o.configured = true;
+            o.dirty = true;
+            o.frame_pending = false;
+            return;
+        }
         let height = self.config.shell.bar.height;
         if let Some(bar) = self.bars.iter_mut().find(|b| &b.layer == layer) {
             let (w, h) = configure.new_size;
@@ -473,6 +1800,19 @@ impl SeatHandler for App {
         seat: wl_seat::WlSeat,
         capability: Capability,
     ) {
+        self.wl_seat = Some(seat.clone());
+        if capability == Capability::Keyboard && self.keyboard.is_none() {
+            let repeat = Box::new(|app: &mut App, _: &wl_keyboard::WlKeyboard, e: KeyEvent| {
+                app.key(e);
+            });
+            match self
+                .seat
+                .get_keyboard_with_repeat(qh, &seat, None, self.handle.clone(), repeat)
+            {
+                Ok(k) => self.keyboard = Some(k),
+                Err(err) => warn!("no keyboard: {err}"),
+            }
+        }
         if capability == Capability::Pointer && self.pointer.is_none() {
             match self.seat.get_pointer(qh, &seat) {
                 Ok(pointer) => {
@@ -494,6 +1834,11 @@ impl SeatHandler for App {
         _: wl_seat::WlSeat,
         capability: Capability,
     ) {
+        if capability == Capability::Keyboard
+            && let Some(k) = self.keyboard.take()
+        {
+            k.release();
+        }
         if capability == Capability::Pointer
             && let Some((pointer, device)) = self.pointer.take()
         {
@@ -516,79 +1861,337 @@ impl PointerHandler for App {
         events: &[PointerEvent],
     ) {
         for event in events {
-            let device = self.pointer.as_ref().and_then(|(_, d)| d.clone());
-            let Some(bar) = self.bar_for_surface(&event.surface) else {
-                continue;
-            };
-            let scale = f64::from(bar.scale());
-            let (x, y) = (
-                (event.position.0 * scale) as f32,
-                (event.position.1 * scale) as f32,
-            );
-            let hovered = |bar: &Bar| bar.scene.region_at(x, y).map(|r| r.key);
-            match event.kind {
-                PointerEventKind::Enter { serial } => {
-                    if let Some(d) = device {
-                        d.set_shape(serial, Shape::Default);
-                    }
-                    let h = hovered(bar);
-                    if h != bar.hovered {
-                        bar.hovered = h;
-                        bar.dirty = true;
-                    }
+            if let PointerEventKind::Enter { serial } = event.kind
+                && let Some((_, Some(d))) = &self.pointer
+            {
+                d.set_shape(serial, Shape::Default);
+            }
+            if self.is_panel(&event.surface) {
+                self.panel_pointer(event);
+            } else if self
+                .popups
+                .as_ref()
+                .is_some_and(|p| p.layer.wl_surface() == &event.surface)
+            {
+                self.overlay_pointer(true, event);
+            } else if self
+                .launcher
+                .as_ref()
+                .is_some_and(|l| l.layer.wl_surface() == &event.surface)
+            {
+                self.overlay_pointer(false, event);
+            } else {
+                self.bar_pointer(event);
+            }
+        }
+    }
+}
+
+impl App {
+    fn bar_pointer(&mut self, event: &PointerEvent) {
+        let Some(i) = self
+            .bars
+            .iter()
+            .position(|b| b.layer.wl_surface() == &event.surface)
+        else {
+            return;
+        };
+        let bar = &mut self.bars[i];
+        let scale = f64::from(bar.scale());
+        let (x, y) = (
+            (event.position.0 * scale) as f32,
+            (event.position.1 * scale) as f32,
+        );
+        match event.kind {
+            PointerEventKind::Enter { .. } | PointerEventKind::Motion { .. } => {
+                let h = bar.scene.region_at(x, y).map(|r| r.key);
+                if h != bar.hovered {
+                    bar.hovered = h;
+                    bar.dirty = true;
                 }
-                PointerEventKind::Motion { .. } => {
-                    let h = hovered(bar);
-                    if h != bar.hovered {
-                        bar.hovered = h;
-                        bar.dirty = true;
-                    }
+            }
+            PointerEventKind::Leave { .. } => {
+                if bar.hovered.take().is_some() {
+                    bar.dirty = true;
                 }
-                PointerEventKind::Leave { .. } => {
-                    if bar.hovered.take().is_some() {
-                        bar.dirty = true;
-                    }
-                }
-                PointerEventKind::Press { button, .. } => {
-                    let msg = bar.scene.region_at(x, y).and_then(|r| match button {
-                        BTN_LEFT => r.on_click.clone(),
+            }
+            PointerEventKind::Press { button, serial, .. } => {
+                let region = bar.scene.region_at(x, y);
+                let rect = region.map(|r| r.rect).unwrap_or_default();
+                let msg = region.and_then(|r| match button {
+                    BTN_LEFT => r.on_click.clone(),
+                    BTN_RIGHT => r
+                        .on_secondary
+                        .clone()
                         // Right click: backwards, where that means something.
-                        BTN_RIGHT => r.on_scroll.as_ref().map(|s| s.0.clone()),
-                        _ => None,
-                    });
-                    if let Some(msg) = msg {
-                        self.run(msg);
+                        .or_else(|| r.on_scroll.as_ref().map(|s| s.0.clone())),
+                    _ => None,
+                });
+                let output = bar.name.clone();
+                // A click on a bar closes the open panel; its own button
+                // toggles it.
+                let open = self.panel.as_ref().map(|p| (p.kind, p.output.clone()));
+                let open_menu = self.model.tray_menu.as_ref().map(|m| m.key.clone());
+                self.close_panel();
+                match msg {
+                    Some(Msg::Panel(kind)) => {
+                        if open != Some((kind, output)) {
+                            self.open_panel(kind, i, rect, serial);
+                        }
                     }
+                    Some(Msg::TrayMenu(key)) => {
+                        if open != Some((PanelKind::Tray, output))
+                            || open_menu.as_ref() != Some(&key)
+                        {
+                            self.open_tray_menu(key, i, rect, serial);
+                        }
+                    }
+                    Some(msg) => self.run(msg),
+                    None => {}
                 }
-                PointerEventKind::Release { .. } => {}
-                PointerEventKind::Axis { vertical, .. } => {
-                    let Some((up, down)) =
-                        bar.scene.region_at(x, y).and_then(|r| r.on_scroll.clone())
-                    else {
-                        continue;
-                    };
-                    // Wheels: one step per notch. Touchpads: one per 30 px.
-                    let steps = if vertical.value120 != 0 {
-                        self.scroll += f64::from(vertical.value120) / 120.0;
-                        let s = self.scroll.trunc();
-                        self.scroll -= s;
-                        s as i32
-                    } else if vertical.discrete != 0 {
-                        vertical.discrete
-                    } else {
-                        self.scroll += vertical.absolute / 30.0;
-                        let s = self.scroll.trunc();
-                        self.scroll -= s;
-                        s as i32
-                    };
-                    if vertical.stop {
-                        self.scroll = 0.0;
-                    }
-                    for _ in 0..steps.unsigned_abs().min(5) {
-                        self.run(if steps < 0 { up.clone() } else { down.clone() });
+            }
+            PointerEventKind::Release { .. } => {}
+            PointerEventKind::Axis { ref vertical, .. } => {
+                let Some((up, down)) = bar.scene.region_at(x, y).and_then(|r| r.on_scroll.clone())
+                else {
+                    return;
+                };
+                let steps = self.scroll_steps(vertical);
+                for _ in 0..steps.unsigned_abs().min(5) {
+                    self.run(if steps < 0 { up.clone() } else { down.clone() });
+                }
+            }
+        }
+    }
+
+    /// The popups (`popups`) or the launcher.
+    fn overlay_pointer(&mut self, popups: bool, event: &PointerEvent) {
+        let overlay = if popups {
+            &mut self.popups
+        } else {
+            &mut self.launcher
+        };
+        let Some(o) = overlay else {
+            return;
+        };
+        let scale = f64::from(o.scale());
+        let (x, y) = (
+            (event.position.0 * scale) as f32,
+            (event.position.1 * scale) as f32,
+        );
+        let mut msgs = Vec::new();
+        match event.kind {
+            PointerEventKind::Enter { .. } | PointerEventKind::Motion { .. } => {
+                let h = o.scene.region_at(x, y).map(|r| r.key);
+                if h != o.hovered {
+                    o.hovered = h;
+                    o.dirty = true;
+                }
+                if popups && !self.popups_hovered {
+                    self.popups_hovered = true;
+                    if let Some(t) = self.popup_timer.take() {
+                        self.handle.remove(t);
                     }
                 }
             }
+            PointerEventKind::Leave { .. } => {
+                if o.hovered.take().is_some() {
+                    o.dirty = true;
+                }
+                if popups {
+                    self.popups_left();
+                }
+            }
+            PointerEventKind::Press { button, .. } => {
+                if let Some(r) = o.scene.region_at(x, y) {
+                    match button {
+                        BTN_LEFT => msgs.extend(r.on_click.clone()),
+                        BTN_RIGHT => msgs.extend(r.on_secondary.clone()),
+                        _ => {}
+                    }
+                }
+            }
+            PointerEventKind::Release { .. } => {}
+            PointerEventKind::Axis { ref vertical, .. } => {
+                let scroll = o.scene.region_at(x, y).and_then(|r| r.on_scroll.clone());
+                if let Some((up, down)) = scroll {
+                    let steps = self.scroll_steps(vertical);
+                    for _ in 0..steps.unsigned_abs().min(5) {
+                        msgs.push(if steps < 0 { up.clone() } else { down.clone() });
+                    }
+                }
+            }
+        }
+        for msg in msgs {
+            self.run(msg);
+        }
+    }
+
+    fn panel_pointer(&mut self, event: &PointerEvent) {
+        let Some(panel) = &mut self.panel else {
+            return;
+        };
+        let scale = f64::from(panel.scale());
+        let (x, y) = (
+            (event.position.0 * scale) as f32,
+            (event.position.1 * scale) as f32,
+        );
+        let mut msgs = Vec::new();
+        match event.kind {
+            PointerEventKind::Enter { .. } | PointerEventKind::Motion { .. } => {
+                if let Some(key) = panel.dragging {
+                    msgs.extend(panel.scene.region(key).and_then(|r| r.drag(x)));
+                }
+                let h = panel.scene.region_at(x, y).map(|r| r.key);
+                if h != panel.hovered {
+                    panel.hovered = h;
+                    panel.dirty = true;
+                }
+            }
+            PointerEventKind::Leave { .. } => {
+                if panel.hovered.take().is_some() {
+                    panel.dirty = true;
+                }
+            }
+            PointerEventKind::Press { button, .. } => {
+                if let Some(r) = panel.scene.region_at(x, y) {
+                    match button {
+                        BTN_LEFT if r.on_drag.is_some() => {
+                            panel.dragging = Some(r.key);
+                            msgs.extend(r.drag(x));
+                        }
+                        BTN_LEFT => msgs.extend(r.on_click.clone()),
+                        BTN_RIGHT => msgs.extend(r.on_secondary.clone()),
+                        _ => {}
+                    }
+                }
+            }
+            PointerEventKind::Release { .. } => panel.dragging = None,
+            PointerEventKind::Axis { ref vertical, .. } => {
+                let scroll = panel
+                    .scene
+                    .region_at(x, y)
+                    .and_then(|r| r.on_scroll.clone());
+                if let Some((up, down)) = scroll {
+                    let steps = self.scroll_steps(vertical);
+                    for _ in 0..steps.unsigned_abs().min(5) {
+                        msgs.push(if steps < 0 { up.clone() } else { down.clone() });
+                    }
+                }
+            }
+        }
+        for msg in msgs {
+            self.run(msg);
+        }
+    }
+}
+
+impl KeyboardHandler for App {
+    fn enter(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &wl_keyboard::WlKeyboard,
+        _: &wl_surface::WlSurface,
+        _: u32,
+        _: &[u32],
+        _: &[Keysym],
+    ) {
+    }
+
+    fn leave(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &wl_keyboard::WlKeyboard,
+        _: &wl_surface::WlSurface,
+        _: u32,
+    ) {
+    }
+
+    fn press_key(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &wl_keyboard::WlKeyboard,
+        _: u32,
+        event: KeyEvent,
+    ) {
+        self.key(event);
+    }
+
+    fn repeat_key(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &wl_keyboard::WlKeyboard,
+        _: u32,
+        event: KeyEvent,
+    ) {
+        self.key(event);
+    }
+
+    fn release_key(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &wl_keyboard::WlKeyboard,
+        _: u32,
+        _: KeyEvent,
+    ) {
+    }
+
+    fn update_modifiers(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &wl_keyboard::WlKeyboard,
+        _: u32,
+        modifiers: Modifiers,
+        _: RawModifiers,
+        _: u32,
+    ) {
+        self.ctrl = modifiers.ctrl;
+    }
+}
+
+/// The shell has no windows; xdg-shell's dispatch wants this anyway.
+impl WindowHandler for App {
+    fn request_close(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &Window) {}
+
+    fn configure(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &Window,
+        _: WindowConfigure,
+        _: u32,
+    ) {
+    }
+}
+
+impl PopupHandler for App {
+    fn configure(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        popup: &Popup,
+        _: PopupConfigure,
+    ) {
+        if let Some(p) = &mut self.panel
+            && p.popup.wl_surface() == popup.wl_surface()
+        {
+            p.configured = true;
+            p.dirty = true;
+            // A configure isn't a frame: drawing must not wait for one.
+            p.frame_pending = false;
+        }
+    }
+
+    fn done(&mut self, _: &Connection, _: &QueueHandle<Self>, popup: &Popup) {
+        // Dismissed: a click on another client, or the bar went away.
+        if self.is_panel(popup.wl_surface()) {
+            self.close_panel();
         }
     }
 }
@@ -651,12 +2254,19 @@ impl Dispatch<WpFractionalScaleV1, wl_surface::WlSurface> for App {
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
-        if let wp_fractional_scale_v1::Event::PreferredScale { scale } = event
-            && let Some(bar) = app.bar_for_surface(surface)
-            && bar.scale120 != scale
-        {
-            bar.scale120 = scale;
-            bar.dirty = true;
+        if let wp_fractional_scale_v1::Event::PreferredScale { scale } = event {
+            if let Some(bar) = app.bar_for_surface(surface)
+                && bar.scale120 != scale
+            {
+                bar.scale120 = scale;
+                bar.dirty = true;
+            }
+            if let Some(o) = app.overlay_for_surface(surface)
+                && o.scale120 != scale
+            {
+                o.scale120 = scale;
+                o.dirty = true;
+            }
         }
     }
 }
@@ -666,5 +2276,8 @@ delegate_output!(App);
 delegate_shm!(App);
 delegate_seat!(App);
 delegate_pointer!(App);
+delegate_keyboard!(App);
+delegate_xdg_shell!(App);
+delegate_xdg_popup!(App);
 delegate_layer!(App);
 delegate_registry!(App);

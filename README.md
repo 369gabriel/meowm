@@ -8,8 +8,10 @@ for the full design and milestones.
 
 Milestones 1 (nested), 2 (real hardware, on a TTY), 3 (desktop protocols
 and IPC), 4 (animations, visuals and gestures) and 5 (built-ins) are done.
-Milestone 6 (the shell: a bar of meowm's own) is built and needs testing on
-a TTY.
+Milestone 6 (the shell: a bar of meowm's own) and 7 (the shell's panels:
+battery, power menu, audio, network, Bluetooth and the tray) are done.
+Milestone 8 (notifications and the app launcher) is built and needs
+testing on a TTY.
 
 Windows and layout:
 - xdg-shell windows, popups and dialogs, with server-side borders
@@ -47,7 +49,8 @@ Desktop tools:
   swaylock checks your password through PAM, so it needs a
   `/etc/pam.d/swaylock`; without one every password is refused. On NixOS:
   `security.pam.services.swaylock = {};`
-- screenshots and screen recording (grim, wf-recorder, the wlr portal)
+- screenshots and screen recording (grim, wf-recorder), and screen sharing
+  in OBS, browsers and calls through the portal (see below)
 - clipboard managers, task bars that list, focus and close windows,
   wlr-randr / wdisplays / kanshi for monitor changes
 - games: pointer lock and relative motion; touchpad gestures reach apps
@@ -100,6 +103,39 @@ The shell (`meowm-shell`, configured in `[shell]` of the same file):
   starts it, restarts it if it exits (waiting longer each time if it keeps
   crashing) and stops it with `enable = false`. On a TTY its log is
   `~/.local/state/meowm/meowm-shell.log`
+- panels, opened from their bar icons (click outside or Escape closes
+  them):
+  - battery: level, time left, and the power profile when
+    power-profiles-daemon runs (`[shell.battery]`)
+  - power: lock, log out, suspend, hibernate, reboot, power off, asking
+    first for the ones that end the session (`[shell.power]`)
+  - audio: output and input volume and mute, the default devices, and the
+    volume of each app; scroll on the icon to change the volume, right
+    click to mute (`[shell.audio]`)
+  - network: Wi-Fi on and off, networks to join (asking for the password
+    in the panel), wired status; NetworkManager's password requests show
+    up here too (`[shell.network]`)
+  - Bluetooth: on and off, devices to connect, pair (codes are confirmed
+    in the panel) and forget (right click), with their battery level
+    (`[shell.bluetooth]`)
+- a tray for apps' icons (StatusNotifierItem, as Discord, Steam, Telegram
+  or nm-applet use): click one, right click for its menu (submenus open in
+  place), scroll on it. Icons come from the app, or by name from your icon
+  theme (`[shell.tray]`). The shell is the tray's watcher, unless another
+  bar already is; then it shows that one's icons
+- notifications: the shell is the notification daemon. Popups show in a
+  corner of the focused monitor (`position`, `output`) for a few seconds,
+  longer while the pointer is on them; clicking one runs its default
+  action, its buttons run theirs. The bell in the bar counts the unread
+  ones and opens the notification center (the last 50, with a clear
+  button); right click it for do-not-disturb, which lets only critical
+  ones pop up (`[shell.notifications]`). Errors in the config file show
+  up as a notification too, until fixed. Turn it off to keep using mako or
+  dunst
+- an app launcher (Mod+R): type to search the installed apps (by name,
+  description, keywords or command; fuzzy), Up/Down or Tab to move, Enter
+  or a click to start one. Apps you start often and lately come first
+  (`[shell.launcher]`)
 - waybar and other layer-shell bars still work; turn the built-in one off
   with `[shell] enable = false`
 
@@ -145,7 +181,35 @@ accepts and their modes. It only reads, so it's safe to run anywhere.
 `--session` is for starting meowm from a display manager: it shares
 `WAYLAND_DISPLAY` with systemd and D-Bus so portals can find it. Leave it
 off while testing next to another desktop, or that desktop's services
-would follow meowm instead.
+would follow meowm instead. With it, meowm also restarts
+xdg-desktop-portal if it was already running, so it serves meowm.
+
+### Screen sharing
+
+Apps share the screen (OBS's "Screen Capture (PipeWire)", browsers, calls)
+through xdg-desktop-portal with its wlr backend, which copies frames from
+meowm. When an app asks, meowm dims every monitor but the one under the
+pointer: click the one to share, or press Escape to cancel. Windows can't be
+shared on their own yet, only whole monitors.
+
+It needs, besides `meowm --session`:
+- xdg-desktop-portal-wlr installed, and chosen for screen sharing under
+  meowm: `resources/meowm-portals.conf`, installed by the package as
+  `share/xdg-desktop-portal/meowm-portals.conf`
+- the portal told to ask meowm: `resources/xdg-desktop-portal-wlr.ini`.
+  Without it the portal uses slurp (click a monitor, no labels) or fails
+
+On NixOS the flake's module does all of it:
+
+```nix
+# flake inputs: meowm.url = "path:/path/to/meowm";
+imports = [ inputs.meowm.nixosModules.default ];
+programs.meowm.enable = true;
+```
+
+Elsewhere, install xdg-desktop-portal-wlr, put `meowm-portals.conf` in
+`~/.config/xdg-desktop-portal/`, and copy the `.ini` to
+`~/.config/xdg-desktop-portal-wlr/meowm`.
 
 ## Configuration
 
@@ -185,6 +249,10 @@ host's bindings. Both are configurable (`general.mod_key`,
 | Mod+left drag / Mod+right drag | tiled: swap places / move the master split; floating: move / resize |
 | Print / Alt+Print / Ctrl+Print | screenshot a region / window / monitor |
 | Mod+Alt+L | lock (`idle.locker`) |
+| Mod+R | app launcher |
+| Mod+N / Mod+Shift+N | notification center / close the popups |
+| Mod+Ctrl+N | do-not-disturb on or off |
+| Mod+Ctrl+R | power menu |
 | volume, media and brightness keys | what they say, also when locked |
 | Mod+Shift+R | reload config |
 | Mod+Shift+E | quit |

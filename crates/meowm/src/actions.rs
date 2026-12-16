@@ -99,6 +99,10 @@ impl State {
                 self.meow.services.suspend();
                 return;
             }
+            Action::Shell(a) => {
+                self.shell_action(a);
+                return;
+            }
         }
         self.layout_changed();
         self.warp_to_active_monitor(monitor_before);

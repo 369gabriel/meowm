@@ -77,6 +77,11 @@
           buildInputs = buildLibs pkgs;
           postInstall = ''
             install -Dm644 resources/meowm.desktop -t $out/share/wayland-sessions
+            # Screen sharing through xdg-desktop-portal-wlr (see the module).
+            install -Dm644 resources/meowm-portals.conf -t $out/share/xdg-desktop-portal
+            install -Dm644 resources/xdg-desktop-portal-wlr.ini $out/share/meowm/xdg-desktop-portal-wlr.ini
+            substituteInPlace $out/share/meowm/xdg-desktop-portal-wlr.ini \
+              --replace-fail "chooser_cmd=meowm" "chooser_cmd=$out/bin/meowm"
           '';
           # After fixup, which shrinks the rpath to the linked libraries only.
           postFixup = ''
@@ -86,5 +91,46 @@
           meta.mainProgram = "meowm";
         };
       });
+
+      # `programs.meowm.enable = true;` installs meowm, lists it in display
+      # managers, and sets up the portals (screen sharing, file chooser).
+      nixosModules.default =
+        {
+          config,
+          lib,
+          pkgs,
+          ...
+        }:
+        let
+          cfg = config.programs.meowm;
+        in
+        {
+          options.programs.meowm = {
+            enable = lib.mkEnableOption "meowm, a dynamic-tiling Wayland compositor";
+            package = lib.mkOption {
+              type = lib.types.package;
+              default = self.packages.${pkgs.stdenv.hostPlatform.system}.default;
+              description = "The meowm package.";
+            };
+          };
+          config = lib.mkIf cfg.enable {
+            environment.systemPackages = [ cfg.package ];
+            services.displayManager.sessionPackages = [ cfg.package ];
+            xdg.portal = {
+              enable = true;
+              extraPortals = [
+                pkgs.xdg-desktop-portal-wlr
+                pkgs.xdg-desktop-portal-gtk
+              ];
+              configPackages = [ cfg.package ];
+            };
+            # The wlr portal asks meowm which monitor to share. (Its config
+            # would otherwise be looked for in the user's ~/.config only.)
+            systemd.user.services.xdg-desktop-portal-wlr.serviceConfig.ExecStart = [
+              ""
+              "${pkgs.xdg-desktop-portal-wlr}/libexec/xdg-desktop-portal-wlr -c ${cfg.package}/share/meowm/xdg-desktop-portal-wlr.ini"
+            ];
+          };
+        };
     };
 }

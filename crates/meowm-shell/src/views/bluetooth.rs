@@ -1,0 +1,298 @@
+//! The Bluetooth module and panel: power, devices, pairing questions.
+
+use meowm_config::{Config, shell::Shell};
+use meowm_ui::{Align, Button, Field, Icon, Node, Stack, Toggle, icons};
+
+use super::{Look, alpha, bar_button, nothing};
+use crate::{
+    model::{Model, Msg, PanelKind},
+    services::bluetooth::{BtDevice, BtPrompt},
+};
+
+pub(super) fn bluetooth_module(model: &Model, _shell: &Shell, look: &Look, key: u64) -> Node<Msg> {
+    let Some(bt) = model.bluetooth.as_ref().filter(|b| b.adapter.is_some()) else {
+        return nothing();
+    };
+    let (icon, color) = match (bt.powered, bt.connected().next().is_some()) {
+        (false, _) => (Icon::BluetoothOff, look.dim),
+        (true, true) => (Icon::Bluetooth, look.fg),
+        (true, false) => (Icon::Bluetooth, look.dim),
+    };
+    Node::button(bar_button(
+        look,
+        Node::icon(icon, look.bar_icon(), color),
+        key,
+        Msg::Panel(PanelKind::Bluetooth),
+    ))
+}
+
+const PAD: f32 = 14.0;
+
+fn button(look: &Look, text: &str, key: u64, on_click: Option<Msg>, primary: bool) -> Node<Msg> {
+    let enabled = on_click.is_some();
+    let color = match (primary, enabled) {
+        (true, true) => look.panel,
+        (_, false) => look.dim,
+        (false, true) => look.fg,
+    };
+    let mut b = Button::new(Node::label(text, look.style(color, primary)), key);
+    b.on_click = on_click;
+    b.padding = (12.0, 6.0);
+    b.background = Some(if primary && enabled {
+        look.accent
+    } else {
+        look.surface
+    });
+    b.hover = enabled.then_some(if primary {
+        alpha(look.panel, 0x30)
+    } else {
+        look.hover
+    });
+    b.radius = look.radius;
+    Node::button(b)
+}
+
+fn prompt_view(model: &Model, look: &Look, prompt: &BtPrompt) -> Vec<Node<Msg>> {
+    let title = |t: String| Node::shrinking(t, look.style(look.fg, true));
+    let note = |t: String| Node::shrinking(t, look.style(look.dim, false));
+    let actions = |no: &str, yes: &str, ok: Option<Msg>| {
+        Node::row(
+            vec![
+                Node::Fill,
+                button(look, no, 10, Some(Msg::CancelPrompt), false),
+                button(look, yes, 11, ok, true),
+            ],
+            8.0,
+        )
+    };
+    match prompt {
+        BtPrompt::Confirm {
+            device,
+            passkey: Some(p),
+            ..
+        } => vec![
+            title(format!("Pair with {device}?")),
+            note("Check that it shows this code:".into()),
+            Node::label(format!("{p:06}"), look.sized(1.6, look.fg, true)),
+            actions("Cancel", "Pair", Some(Msg::BtAnswer(true))),
+        ],
+        BtPrompt::Confirm { device, .. } => vec![
+            title(format!("Let {device} connect?")),
+            actions("Deny", "Allow", Some(Msg::BtAnswer(true))),
+        ],
+        BtPrompt::Show { device, code } => vec![
+            title(format!("Pairing with {device}")),
+            note("Type this code on it, then press Enter there:".into()),
+            Node::label(code.clone(), look.sized(1.6, look.fg, true)),
+            Node::row(
+                vec![
+                    Node::Fill,
+                    button(look, "Done", 10, Some(Msg::CancelPrompt), false),
+                ],
+                8.0,
+            ),
+        ],
+        BtPrompt::Enter { device, .. } => vec![
+            title(format!("Pairing with {device}")),
+            note("Type the code it shows:".into()),
+            Node::Field(Field {
+                text: model.password.clone(),
+                placeholder: "Code".into(),
+                password: false,
+                focused: true,
+                key: 12,
+                on_focus: Msg::FocusField,
+                style: look.text,
+                placeholder_color: look.dim,
+                background: look.surface,
+                accent: look.accent,
+                radius: look.radius,
+                min_width: 120.0,
+            }),
+            actions(
+                "Cancel",
+                "Pair",
+                (!model.password.is_empty()).then_some(Msg::Submit),
+            ),
+        ],
+    }
+}
+
+fn status(d: &BtDevice) -> &'static str {
+    match (d.busy, d.connected, d.paired) {
+        (true, true, _) => "Disconnecting…",
+        (true, false, true) => "Connecting…",
+        (true, false, false) => "Pairing…",
+        (false, true, _) => "Connected",
+        (false, false, true) => "Paired",
+        (false, false, false) => "Click to pair",
+    }
+}
+
+fn device_row(look: &Look, d: &BtDevice, key: u64) -> Node<Msg> {
+    let color = if d.connected { look.accent } else { look.fg };
+    let icon = if d.audio {
+        Icon::Headphones
+    } else {
+        Icon::Bluetooth
+    };
+    let mut row = vec![
+        Node::icon(icon, 18.0, color),
+        Node::column(
+            vec![
+                Node::shrinking(d.name.clone(), look.style(look.fg, d.connected)),
+                Node::shrinking(status(d), look.sized(0.88, look.dim, false)),
+            ],
+            1.0,
+        ),
+        Node::Fill,
+    ];
+    if let Some(level) = d.battery {
+        row.push(Node::icon(
+            icons::battery(f64::from(level), false),
+            16.0,
+            look.dim,
+        ));
+        row.push(Node::label(
+            format!("{level}%"),
+            look.style(look.dim, false),
+        ));
+    }
+    let mut b = Button::new(Node::row(row, 10.0), key);
+    if !d.busy {
+        b.on_click = Some(if d.connected {
+            Msg::BtDisconnect(d.path.clone())
+        } else {
+            Msg::BtConnect(d.path.clone())
+        });
+        // Right click forgets a paired device.
+        b.on_secondary = d.paired.then(|| Msg::BtForget(d.path.clone()));
+        b.hover = Some(look.hover);
+    }
+    b.padding = (8.0, 6.0);
+    b.radius = look.radius;
+    b.align = Align::Start;
+    Node::button(b)
+}
+
+/// At most this many devices nobody paired.
+const STRANGERS: usize = 8;
+
+pub fn bluetooth_panel(model: &Model, _config: &Config, look: &Look) -> Node<Msg> {
+    let Some(bt) = model.bluetooth.as_ref().filter(|b| b.adapter.is_some()) else {
+        return Node::Column(
+            Stack::new(
+                vec![Node::label(
+                    "No Bluetooth adapter",
+                    look.style(look.dim, false),
+                )],
+                0.0,
+            )
+            .padding(PAD)
+            .align(Align::Start),
+        );
+    };
+    let mut rows = vec![Node::row(
+        vec![
+            Node::icon(
+                if bt.powered {
+                    Icon::Bluetooth
+                } else {
+                    Icon::BluetoothOff
+                },
+                18.0,
+                look.fg,
+            ),
+            Node::label("Bluetooth", look.style(look.fg, true)),
+            Node::Fill,
+            Node::Toggle(Toggle {
+                on: bt.powered,
+                key: 1,
+                on_click: Msg::BtPower(!bt.powered),
+                accent: look.accent,
+                off: look.surface,
+                knob: look.fg,
+            }),
+        ],
+        10.0,
+    )];
+    if let Some(p) = &model.bt_prompt {
+        rows.push(Node::Separator(look.surface));
+        rows.extend(prompt_view(model, look, p));
+    }
+    if bt.powered {
+        let paired: Vec<&BtDevice> = bt.devices.iter().filter(|d| d.paired).collect();
+        let others: Vec<&BtDevice> = bt
+            .devices
+            .iter()
+            .filter(|d| !d.paired)
+            .take(STRANGERS)
+            .collect();
+        if !paired.is_empty() {
+            rows.push(Node::Separator(look.surface));
+            for (i, d) in paired.into_iter().enumerate() {
+                rows.push(device_row(look, d, 100 + i as u64));
+            }
+        }
+        if !others.is_empty() {
+            rows.push(Node::Separator(look.surface));
+            rows.push(Node::label(
+                "Other devices",
+                look.sized(0.92, look.dim, true),
+            ));
+            for (i, d) in others.into_iter().enumerate() {
+                rows.push(device_row(look, d, 200 + i as u64));
+            }
+        }
+        if bt.discovering {
+            rows.push(Node::label(
+                "Looking for devices…",
+                look.sized(0.88, look.dim, false),
+            ));
+        }
+    }
+    Node::Column(Stack::new(rows, 8.0).padding(PAD).align(Align::Start))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{services::bluetooth::Bluetooth, views::tests::buttons};
+
+    fn dev(name: &str, paired: bool, connected: bool) -> BtDevice {
+        BtDevice {
+            path: format!("/org/bluez/hci0/{name}"),
+            name: name.into(),
+            audio: true,
+            paired,
+            connected,
+            busy: false,
+            battery: None,
+            rssi: None,
+        }
+    }
+
+    #[test]
+    fn clicks_connect_or_disconnect() {
+        let config = Config::default();
+        let look = Look::new(&config);
+        let model = Model {
+            bluetooth: Some(Bluetooth {
+                adapter: Some("/org/bluez/hci0".into()),
+                powered: true,
+                discovering: false,
+                devices: vec![dev("buds", true, true), dev("speaker", false, false)],
+            }),
+            ..Model::default()
+        };
+        let b = buttons(&bluetooth_panel(&model, &config, &look));
+        assert!(b.contains(&(
+            "buds".into(),
+            Some(Msg::BtDisconnect("/org/bluez/hci0/buds".into()))
+        )));
+        assert!(b.contains(&(
+            "speaker".into(),
+            Some(Msg::BtConnect("/org/bluez/hci0/speaker".into()))
+        )));
+    }
+}

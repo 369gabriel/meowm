@@ -99,6 +99,8 @@ impl SessionLockHandler for State {
             };
             self.confirm_lock_if_shown();
         }
+        // The locker needs the keyboard: no more picking.
+        self.end_share_picker(None);
         // Popup grabs and the like end; the keyboard goes to the locker.
         if let Some(pointer) = self.meow.seat.get_pointer() {
             pointer.unset_grab(self, smithay::utils::SERIAL_COUNTER.next_serial(), 0);

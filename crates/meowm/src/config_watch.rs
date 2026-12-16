@@ -105,15 +105,22 @@ impl State {
         let path = self.meow.config_path.clone();
         let text = std::fs::read_to_string(&path).ok();
         if !force && text == self.meow.config_text {
+            // Back to the text that loaded (a broken edit undone): an error
+            // shown for it is stale.
+            self.meow.services.config_problem(None);
             return;
         }
         match load(&path) {
             Ok(config) => {
                 self.meow.config_text = text;
                 info!("config reloaded");
+                self.meow.services.config_problem(None);
                 self.apply_config(config);
             }
-            Err(err) => error!("config not reloaded:\n{}", err.detail_with_path()),
+            Err(err) => {
+                error!("config not reloaded:\n{}", err.detail_with_path());
+                self.meow.services.config_problem(Some(&err));
+            }
         }
     }
 

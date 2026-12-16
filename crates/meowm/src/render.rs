@@ -177,6 +177,8 @@ impl Meow {
             self.region_picker_elements(renderer, output, &mut elements);
             return elements;
         }
+        // Above everything but the cursor; what's below stays live.
+        self.share_picker_elements(renderer, output, &mut elements);
 
         let map = layer_map_for_output(output);
         for &layer in self.upper_layers(output) {

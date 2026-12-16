@@ -50,6 +50,11 @@ pub fn until_next_change(format: &str) -> Duration {
 
 /// The local time with a strftime pattern.
 pub fn format(pattern: &str) -> String {
+    format_at(pattern, None)
+}
+
+/// A time (`None`: now) in local time, with a strftime pattern.
+pub fn format_at(pattern: &str, time: Option<std::time::SystemTime>) -> String {
     let Ok(c_pattern) = CString::new(pattern) else {
         return pattern.to_owned();
     };
@@ -62,7 +67,12 @@ pub fn format(pattern: &str) -> String {
     // past the size it is given.
     let n = unsafe {
         tzset();
-        let now = libc::time(std::ptr::null_mut());
+        let now = match time {
+            Some(t) => t
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_secs() as libc::time_t),
+            None => libc::time(std::ptr::null_mut()),
+        };
         let mut tm: libc::tm = std::mem::zeroed();
         if libc::localtime_r(&now, &mut tm).is_null() {
             return pattern.to_owned();

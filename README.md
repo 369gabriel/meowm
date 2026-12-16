@@ -19,7 +19,7 @@ along.
 [![NixOS](https://img.shields.io/badge/NixOS-flake-1e1e2e?style=flat-square&logo=nixos&logoColor=cdd6f4&labelColor=181825)](#install)
 [![License](https://img.shields.io/badge/license-GPL--3.0-1e1e2e?style=flat-square&labelColor=181825)](#license)
 
-[Rices](#rices) · [Features](#features) · [Install](#install) · [Configuration](#configuration) · [Keys](#default-keys) · [Development](#development)
+[Rices](#rices) · [Features](#features) · [Install](#install) · [Configuration](#configuration) · [Keys](#default-keys) · [Troubleshooting](#troubleshooting)
 
 <br>
 
@@ -178,9 +178,8 @@ share, credited [there](docs/rices/README.md#wallpapers-and-credits).
 <details>
 <summary><b>The shell: bar, panels, notifications, launcher</b></summary>
 
-`meowm-shell` draws the bar and everything that opens from it, with its own
-small toolkit (`meowm-ui`), on the CPU, at each monitor's exact fractional
-scale. It is configured in `[shell]` of the same file.
+`meowm-shell` draws the bar and everything that opens from it, sharp at any
+monitor scale. It is configured in `[shell]` of the same file.
 
 - **bar** on every monitor (or the ones listed): workspaces (click to switch,
   scroll to step), the layout (click or scroll to change it), the focused
@@ -273,7 +272,8 @@ scale. It is configured in `[shell]` of the same file.
   [Screen sharing](#screen-sharing))
 - clipboard managers, task bars that list, focus and close windows,
   wlr-randr / wdisplays / kanshi for monitor changes
-- games: pointer lock and relative motion; touchpad gestures reach apps
+- games: pointer lock and relative motion; touchpad gestures reach apps.
+  Tearing (presenting without waiting for vsync) isn't supported
 - idle notification and inhibition, shortcut capture for VMs, sandboxed
   (Flatpak) apps kept away from the privileged protocols above
 - input methods (fcitx5, ibus) for apps that support text-input-v3, with
@@ -284,15 +284,6 @@ scale. It is configured in `[shell]` of the same file.
   raw replies
 
 </details>
-
-### Status
-
-Everything above is built. Milestones 1 to 7 (nested, real hardware,
-desktop protocols, animations, built-ins, the bar and its panels) are done;
-8 and 9 (notifications, the launcher, blur, mirroring, custom modes, input
-methods, screen readers) are built and need more testing on a TTY. Tearing
-for games is not done: the Smithay version meowm uses can't flip pages
-without waiting for the vertical blank.
 
 ## Install
 
@@ -410,8 +401,7 @@ xdg-desktop-portal-wlr, put `meowm-portals.conf` in
 
 ## Default keys
 
-`Mod` is Super on a TTY and Alt when nested, so it doesn't clash with the
-host's bindings. Both are configurable (`general.mod_key`,
+`Mod` is Super (Alt when meowm runs in a window inside another desktop). Both are configurable (`general.mod_key`,
 `general.mod_key_nested`), and so is every binding below (`[binds]`).
 
 | Keys | Action |
@@ -444,45 +434,17 @@ host's bindings. Both are configurable (`general.mod_key`,
 | Mod+Shift+R | reload config |
 | Mod+Shift+E | quit |
 
-## Development
+## Troubleshooting
 
-Everything builds inside the flake's dev shell:
-
-```sh
-nix develop
-cargo run -p meowm            # opens meowm as a window in the current session
-cargo test --workspace
-```
-
-meowm logs the socket it listens on (`WAYLAND_DISPLAY=wayland-N`). To start an
-app inside it, use a keybinding or run `WAYLAND_DISPLAY=wayland-2 kitty`.
-Logging is controlled with `RUST_LOG`; the default is
-`meowm=info,smithay=warn`.
-
-**On a TTY.** Switch to a free VT (Ctrl+Alt+F3), log in, and run `meowm` from
-the dev shell or the built package. It needs logind (or seatd) for access to
-the GPU and input devices. Logs also go to
-`~/.local/state/meowm/meowm.log` (the previous run's to `meowm.log.old`),
-and the shell's to `meowm-shell.log`. Ctrl+Alt+F1…F12 always switch VTs.
-`meowm outputs` lists connected monitors with the names `[[output]]` accepts
-and their modes; it only reads, so it's safe to run anywhere.
-
-`--session` is for starting meowm from a display manager: it shares
-`WAYLAND_DISPLAY` with systemd and D-Bus so portals can find it. Leave it
-off while testing next to another desktop, or that desktop's services
-would follow meowm instead.
-
-### Project layout
-
-| Path | What's there |
-|---|---|
-| `crates/meowm` | the compositor: `layout/` (pure tiling logic, unit tested without Wayland), `handlers/` (Wayland protocols), `input/` (keys, pointer, grabs, gestures), `backend/` (winit nested, udev on a TTY), `render.rs` and `shaders.rs`, the animation engine, and the built-ins (`services.rs`, `osd.rs`, `idle.rs`, `wallpaper.rs`, `screenshot.rs`, `xwayland.rs`) |
-| `crates/meowm-config` | the config schema, defaults and validation |
-| `crates/meowm-ipc` | actions shared by keybindings and IPC, and the IPC protocol |
-| `crates/meowm-ui` | the shell's toolkit: text (cosmic-text), shapes (tiny-skia), views laid out into scenes of draw ops and click regions |
-| `crates/meowm-shell` | the bar, panels, notifications, launcher and settings window, and their D-Bus services |
-| `resources/` | the commented default config (embedded in the binary), desktop entries, the icon, portal config |
-| `docs/` | rices, screenshots and the icon |
+- **Logs** are in `~/.local/state/meowm/`: `meowm.log` (the previous
+  session's in `meowm.log.old`) and the bar's in `meowm-shell.log`. Set
+  `RUST_LOG=meowm=debug` for more detail.
+- **Monitor names** for `[[output]]`: `meowm outputs` lists the connected
+  monitors and their modes. It only reads, so it's safe to run anywhere.
+- **Stuck?** Ctrl+Alt+F1…F12 always switch VTs, and Super+Shift+E quits.
+- **Starting meowm yourself** on a TTY: run `meowm`. Display managers run
+  `meowm --session`, which also tells systemd and D-Bus about the session so
+  portals and screen sharing work.
 
 ## Credits
 

@@ -18,7 +18,9 @@ pub struct WorkspaceSwipe {
     pub enable: bool,
     #[serde(deserialize_with = "fingers")]
     pub fingers: u8,
-    pub direction: SwipeAxis,
+    /// The way the fingers move. Unset: along `[layout]
+    /// workspace_direction`, so the workspaces move with the fingers.
+    pub direction: Option<SwipeAxis>,
     /// Content follows the fingers (like scrolling a page). Off: swiping
     /// left goes to the workspace on the left.
     pub natural: bool,
@@ -32,13 +34,14 @@ impl Default for WorkspaceSwipe {
         Self {
             enable: true,
             fingers: 3,
-            direction: SwipeAxis::Horizontal,
+            direction: None,
             natural: true,
             sensitivity: 1.0,
         }
     }
 }
 
+/// Side by side or one above the other.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum SwipeAxis {

@@ -260,6 +260,9 @@ pub struct Layout {
     /// Workspaces per monitor.
     #[serde(deserialize_with = "workspace_count")]
     pub workspaces: u8,
+    /// How workspaces are laid out: switching slides them up and down
+    /// (vertical) or sideways, and the overview stacks them that way.
+    pub workspace_direction: SwipeAxis,
 }
 
 impl Default for Layout {
@@ -274,6 +277,7 @@ impl Default for Layout {
             scrolling: Scrolling::default(),
             smart_gaps: false,
             workspaces: 9,
+            workspace_direction: SwipeAxis::Vertical,
         }
     }
 }
@@ -634,6 +638,14 @@ impl fmt::Display for ConfigError {
 impl std::error::Error for ConfigError {}
 
 impl Config {
+    /// The way fingers move to swipe between workspaces.
+    pub fn workspace_swipe_axis(&self) -> SwipeAxis {
+        self.gestures
+            .workspace_swipe
+            .direction
+            .unwrap_or(self.layout.workspace_direction)
+    }
+
     /// Parses a config file's text and resolves the final binding table.
     pub fn parse(text: &str) -> Result<Self, ConfigError> {
         let mut config: Config = toml::from_str(text).map_err(|e| {
@@ -714,6 +726,19 @@ mod tests {
     fn default_file_matches_built_in_defaults() {
         let parsed = Config::parse(DEFAULT_CONFIG).unwrap_or_else(|e| panic!("{}", e.detail));
         assert_eq!(parsed, Config::default());
+    }
+
+    #[test]
+    fn the_swipe_follows_the_workspaces() {
+        let c = Config::default();
+        assert_eq!(c.layout.workspace_direction, SwipeAxis::Vertical);
+        assert_eq!(c.workspace_swipe_axis(), SwipeAxis::Vertical);
+        let c = Config::parse("[layout]\nworkspace_direction = \"horizontal\"").unwrap();
+        assert_eq!(c.workspace_swipe_axis(), SwipeAxis::Horizontal);
+        // Set on its own, the swipe keeps its way.
+        let c = Config::parse("[gestures.workspace_swipe]\ndirection = \"horizontal\"").unwrap();
+        assert_eq!(c.layout.workspace_direction, SwipeAxis::Vertical);
+        assert_eq!(c.workspace_swipe_axis(), SwipeAxis::Horizontal);
     }
 
     #[test]

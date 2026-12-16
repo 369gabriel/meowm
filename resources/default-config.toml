@@ -111,6 +111,9 @@ master_count = 1         # windows in the master area
 new_is_master = false    # new windows become the master instead of stacking
 smart_gaps = false       # no gaps when a workspace shows a single window
 workspaces = 9           # workspaces per monitor
+workspace_direction = "vertical" # or "horizontal": switching slides them
+                         # up and down (or sideways), and the overview
+                         # stacks them that way
 
 # The scrolling layout: each window is a column on a strip that can be
 # wider than the monitor; it scrolls to show the focused window. In it,
@@ -348,7 +351,8 @@ opacity = 0.8                  # its opacity while dragged (0.1 - 1)
 [gestures.workspace_swipe]
 enable = true
 fingers = 3              # 3, 4 or 5
-direction = "horizontal" # or "vertical"
+# direction = "vertical"  # the way fingers move; unset: as [layout]
+                         # workspace_direction, so they follow the fingers
 natural = true           # workspaces follow the fingers, like scrolling
 sensitivity = 1.0        # how far they move per finger distance
 

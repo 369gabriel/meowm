@@ -298,8 +298,8 @@ impl Meow {
     }
 
     /// The workspaces a monitor shows now, with their offset in logical
-    /// pixels: one normally, two while sliding (sideways, or up and down
-    /// when the workspace swipe is vertical).
+    /// pixels: one normally, two while sliding (up and down, or sideways
+    /// as `[layout] workspace_direction` says).
     pub fn shown_workspaces(
         &self,
         monitor: &str,
@@ -308,8 +308,7 @@ impl Meow {
         let Some(mon) = self.layout.monitor(monitor) else {
             return Vec::new();
         };
-        let vertical =
-            self.config.gestures.workspace_swipe.direction == meowm_config::SwipeAxis::Vertical;
+        let vertical = self.config.layout.workspace_direction == meowm_config::SwipeAxis::Vertical;
         let step = if vertical {
             Point::from((0.0, f64::from(mon.geometry.size.h)))
         } else {

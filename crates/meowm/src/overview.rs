@@ -85,8 +85,7 @@ impl Meow {
         let geo = mon.geometry.to_f64();
         let work = mon.working_area.to_f64();
         let zoom = self.config.overview.zoom;
-        let vertical =
-            self.config.gestures.workspace_swipe.direction == meowm_config::SwipeAxis::Vertical;
+        let vertical = self.config.layout.workspace_direction == meowm_config::SwipeAxis::Vertical;
         let view = self
             .workspace_view(monitor, now)
             .unwrap_or(mon.active_index() as f64);

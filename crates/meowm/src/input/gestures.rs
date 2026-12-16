@@ -176,7 +176,7 @@ impl State {
             SwipeAxis::Horizontal => total.x,
             SwipeAxis::Vertical => total.y,
         };
-        let workspace = *workspace && ax == self.meow.config.gestures.workspace_swipe.direction;
+        let workspace = *workspace && ax == self.meow.config.workspace_swipe_axis();
         let fire = !workspace && !*fired && along.abs() >= BIND_DISTANCE;
         if fire {
             *fired = true;

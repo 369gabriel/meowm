@@ -89,6 +89,8 @@ Looks and feel:
   show its workspaces side by side. Click a window to go to it or a
   workspace to switch to it, scroll to move between workspaces, Escape or
   Enter to go back (`[overview]`)
+- workspaces stacked vertically (or side by side: `[layout]
+  workspace_direction`), for switching and in the overview
 - touchpad: a 3-finger swipe moves between workspaces, following the
   fingers; a quick flick switches, a slow partial drag snaps back, and the
   ends stretch like a rubber band (`[gestures.workspace_swipe]`)

@@ -171,7 +171,6 @@ mode = "fill"            # "fill" (crop to cover), "fit" (whole image),
 # lock = "5m"
 # screen_off = "6m"
 # suspend = "30m"
-locker = ["swaylock", "-f"]  # also used by the lock action
 lock_before_sleep = false    # lock before suspend or lid close, so the
                              # computer wakes up locked
 dim_amount = 0.5             # how dark dimming makes the screens
@@ -456,11 +455,7 @@ sensitivity = 1.0        # how far they move per finger distance
 # Unbind a default with "none".
 #
 # While the screen is locked only allow_when_locked bindings work (and
-# Ctrl+Alt+Fn). If the locker crashes, the session stays locked; a new
-# locker takes over, so a binding like this one gets you back in:
-#   "Mod+Alt+L" = { action = "spawn swaylock", allow_when_locked = true }
-# swaylock needs a PAM service (/etc/pam.d/swaylock) or it refuses every
-# password; on NixOS add `security.pam.services.swaylock = {};`.
+# Ctrl+Alt+Fn); every other key goes to the lock screen's password field.
 #
 # Actions:
 #   spawn <program> [args...]     run a program directly

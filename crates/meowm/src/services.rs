@@ -507,14 +507,9 @@ impl Bus {
 
     fn brightness(&mut self, a: Adjust<i32>) -> Result<u32, String> {
         let dev = backlight().ok_or("no backlight to change")?;
-        let now = (dev.current as f64 * 100.0 / dev.max as f64).round() as i32;
-        let new = match a {
-            Adjust::Set(v) => v,
-            Adjust::Delta(d) => now + d,
-        }
-        // Never fully off: a black screen looks broken.
-        .clamp(1, 100);
-        let value = ((f64::from(new) / 100.0 * dev.max as f64).round() as u32).max(1);
+        let level = brightness_target(dev.current, dev.max, a);
+        let value = u32::try_from(level).unwrap_or(u32::MAX);
+        let new = (level as f64 * 100.0 / dev.max as f64).round().max(1.0) as i32;
         let conn = self.system()?;
         let session = zbus::blocking::Proxy::new(
             conn,
@@ -661,26 +656,60 @@ struct Backlight {
     max: u64,
 }
 
-/// The first backlight device, as logind names them.
+/// The backlight device to change, as logind names them. Where a panel has
+/// several, the kernel's advice is followed: firmware, then platform, then
+/// raw control (by name among equals, so the pick is stable).
 fn backlight() -> Option<Backlight> {
-    let mut names: Vec<_> = std::fs::read_dir("/sys/class/backlight")
+    let mut found: Vec<(u8, Backlight)> = std::fs::read_dir("/sys/class/backlight")
         .ok()?
         .filter_map(|e| e.ok())
-        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .filter_map(|e| {
+            let name = e.file_name().to_string_lossy().into_owned();
+            let read = |f: &str| {
+                std::fs::read_to_string(format!("/sys/class/backlight/{name}/{f}"))
+                    .ok()
+                    .map(|s| s.trim().to_owned())
+            };
+            let number = |f: &str| read(f)?.parse::<u64>().ok();
+            let max = number("max_brightness").filter(|&m| m > 0)?;
+            let current = number("brightness")?;
+            let rank = backlight_rank(read("type").as_deref());
+            Some((rank, Backlight { name, current, max }))
+        })
         .collect();
-    names.sort();
-    names.into_iter().find_map(|name| {
-        let read = |f: &str| -> Option<u64> {
-            std::fs::read_to_string(format!("/sys/class/backlight/{name}/{f}"))
-                .ok()?
-                .trim()
-                .parse()
-                .ok()
-        };
-        let max = read("max_brightness").filter(|&m| m > 0)?;
-        let current = read("brightness")?;
-        Some(Backlight { name, current, max })
-    })
+    found.sort_by(|(ra, a), (rb, b)| (ra, &a.name).cmp(&(rb, &b.name)));
+    found.into_iter().next().map(|(_, b)| b)
+}
+
+/// Lower is preferred (see `Documentation/ABI/stable/sysfs-class-backlight`).
+fn backlight_rank(kind: Option<&str>) -> u8 {
+    match kind {
+        Some("firmware") => 0,
+        Some("platform") => 1,
+        Some("raw") => 2,
+        _ => 3,
+    }
+}
+
+/// The level to set for `a`, from `current` out of `max` (never 0: a black
+/// screen looks broken). A step always moves at least one level, or on a
+/// backlight with few levels small steps would round back to where they
+/// started and never change anything.
+fn brightness_target(current: u64, max: u64, a: Adjust<i32>) -> u64 {
+    let percent = |level: u64| (level as f64 * 100.0 / max as f64).round() as i32;
+    let level = |percent: i32| (f64::from(percent) / 100.0 * max as f64).round() as u64;
+    let wanted = match a {
+        Adjust::Set(v) => level(v.clamp(1, 100)),
+        Adjust::Delta(d) => {
+            let to = level(percent(current).saturating_add(d).clamp(1, 100));
+            match d.signum() {
+                1 if to <= current => current + 1,
+                -1 if to >= current => current.saturating_sub(1),
+                _ => to,
+            }
+        }
+    };
+    wanted.clamp(1, max)
 }
 
 fn bus_thread(
@@ -770,7 +799,8 @@ fn watch_sleep(
     }
 }
 
-/// How long to wait for the locker before letting sleep go ahead anyway.
+/// How long to wait for the lock screen to show on every monitor before
+/// letting sleep go ahead anyway.
 pub const LOCK_TIMEOUT: Duration = Duration::from_secs(3);
 
 #[cfg(test)]
@@ -797,5 +827,38 @@ mod tests {
             out[..],
             [Volume(Adjust::Delta(10)), Mute, Volume(Adjust::Delta(-5))]
         ));
+    }
+
+    #[test]
+    fn brightness_steps_always_move() {
+        // Coarse backlights: 5% of 7 or 10 levels rounds back to the start.
+        for max in [7, 10, 15, 255, 96_000] {
+            for current in 1..=max.min(300) {
+                let up = brightness_target(current, max, Adjust::Delta(5));
+                let down = brightness_target(current, max, Adjust::Delta(-5));
+                if current < max {
+                    assert!(up > current, "max {max}, at {current}: up stays");
+                }
+                if current > 1 {
+                    assert!(down < current, "max {max}, at {current}: down stays");
+                }
+                assert!((1..=max).contains(&up) && (1..=max).contains(&down));
+            }
+        }
+        // Never fully off, never past the top, even for huge steps.
+        assert_eq!(brightness_target(5, 10, Adjust::Set(0)), 1);
+        assert_eq!(brightness_target(5, 10, Adjust::Delta(i32::MAX)), 10);
+        assert_eq!(brightness_target(5, 10, Adjust::Delta(i32::MIN)), 1);
+        assert_eq!(brightness_target(500, 1000, Adjust::Set(30)), 300);
+    }
+
+    #[test]
+    fn firmware_backlights_win() {
+        let mut kinds = [Some("raw"), None, Some("firmware"), Some("platform")];
+        kinds.sort_by_key(|k| backlight_rank(*k));
+        assert_eq!(
+            kinds,
+            [Some("firmware"), Some("platform"), Some("raw"), None]
+        );
     }
 }

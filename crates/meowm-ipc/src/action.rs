@@ -566,7 +566,7 @@ pub enum Action {
     Media(MediaCommand),
     /// Screen brightness in percent: `brightness +5`, `brightness 30`.
     Brightness(Adjust<i32>),
-    /// Lock the screen with `idle.locker`.
+    /// Lock the screen.
     Lock,
     /// Turn the monitors off until the next input.
     PowerOffMonitors,
@@ -704,7 +704,10 @@ impl FromStr for Action {
                     )))
                 }
             }),
-            "master-count" => one_arg()?.parse().map(Self::MasterCount),
+            "master-count" => one_arg()?
+                .parse()
+                .and_then(|a| bounded("master-count", a, 64))
+                .map(Self::MasterCount),
             "column-width" => one_arg()?.parse().and_then(|a: Adjust<f64>| {
                 let (Adjust::Set(v) | Adjust::Delta(v)) = a;
                 if v.is_finite() {
@@ -759,16 +762,30 @@ impl FromStr for Action {
 
 /// Checks a percentage: steps within ±`max`, levels within 0..=`max`.
 fn percent(verb: &str, a: Adjust<i32>, max: i32) -> Result<Adjust<i32>, ParseActionError> {
-    let ok = match a {
-        Adjust::Set(v) => (0..=max).contains(&v),
-        Adjust::Delta(v) => (-max..=max).contains(&v),
-    };
-    if ok {
+    if in_bounds(a, max) {
         Ok(a)
     } else {
         Err(ParseActionError::new(format!(
             "`{verb}` takes a percentage up to {max}, got `{a}`"
         )))
+    }
+}
+
+/// Checks a count: steps within ±`max`, values within 0..=`max`.
+fn bounded(verb: &str, a: Adjust<i32>, max: i32) -> Result<Adjust<i32>, ParseActionError> {
+    if in_bounds(a, max) {
+        Ok(a)
+    } else {
+        Err(ParseActionError::new(format!(
+            "`{verb}` takes a number up to {max}, got `{a}`"
+        )))
+    }
+}
+
+fn in_bounds(a: Adjust<i32>, max: i32) -> bool {
+    match a {
+        Adjust::Set(v) => (0..=max).contains(&v),
+        Adjust::Delta(v) => (-max..=max).contains(&v),
     }
 }
 
@@ -1019,6 +1036,9 @@ mod tests {
             "master-ratio lots",
             "master-ratio nan",
             "master-ratio +inf",
+            "master-count +2147483647",
+            "master-count 65",
+            "master-count -65",
             "spawn",
             "spawn-sh",
             "spawn 'unclosed",

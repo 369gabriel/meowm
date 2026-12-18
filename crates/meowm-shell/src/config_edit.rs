@@ -30,11 +30,47 @@ pub fn set(path: &Path, keys: &[&str], setting: &Setting) -> Result<(), String> 
     if new == text {
         return Ok(());
     }
-    if let Some(dir) = path.parent() {
-        let _ = std::fs::create_dir_all(dir);
+    // A symlink into someone's dotfiles stays one: the file it points to
+    // is the one replaced.
+    let target = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_owned());
+    write_atomically(&target, new.as_bytes())
+        .map_err(|e| format!("cannot write {}: {e}", target.display()))
+}
+
+/// Writes a new file next to `path` and renames it over `path`. meowm
+/// reloads the config whenever it changes, so it must never see half a
+/// file (an empty config is valid: every default), and a crash mid-write
+/// must not leave one behind.
+fn write_atomically(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+
+    let dir = path
+        .parent()
+        .filter(|d| !d.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    std::fs::create_dir_all(dir)?;
+    let name = path
+        .file_name()
+        .ok_or_else(|| std::io::Error::other("not a file name"))?;
+    let tmp = dir.join(format!(
+        ".{}.{}.tmp",
+        name.to_string_lossy(),
+        std::process::id()
+    ));
+    let written = (|| {
+        let mut file = std::fs::File::create(&tmp)?;
+        // Keep the old file's permissions (it may be private).
+        if let Ok(meta) = std::fs::metadata(path) {
+            file.set_permissions(meta.permissions())?;
+        }
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        std::fs::rename(&tmp, path)
+    })();
+    if written.is_err() {
+        let _ = std::fs::remove_file(&tmp);
     }
-    // In place, so a symlink into someone's dotfiles stays one.
-    std::fs::write(path, new).map_err(|e| format!("cannot write {}: {e}", path.display()))
+    written
 }
 
 /// The config `text` with `keys` set.
@@ -159,6 +195,27 @@ mod tests {
             std::fs::read_to_string(&real).unwrap(),
             "[layout]\nglobal = true\n"
         );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn replaces_the_file_whole_and_keeps_its_permissions() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = std::env::temp_dir().join(format!("meowm-atomic-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("meowm.toml");
+        std::fs::write(&path, "[layout]\nglobal = false\n").unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        set(&path, &["layout", "global"], &Setting::Bool(true)).unwrap();
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+        // Only the config is left: no temporary file.
+        let names: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert_eq!(names, ["meowm.toml"]);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

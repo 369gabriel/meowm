@@ -366,12 +366,21 @@ fn raw_image(value: &Value<'_>) -> Option<Image> {
     if alpha && channels != 4 {
         return None;
     }
-    let (w, h, stride, channels) = (w as usize, h as usize, stride as usize, channels as usize);
+    // The sender's numbers: a row must fit in its stride, and the rows in
+    // the data (checked, so a huge stride can't overflow).
+    let (w, h, channels) = (w as usize, h as usize, channels as usize);
+    let stride = usize::try_from(stride)
+        .ok()
+        .filter(|s| *s >= w * channels)?;
+    let needed = stride.checked_mul(h - 1)?.checked_add(w * channels)?;
+    if data.len() < needed {
+        return None;
+    }
     let mut rgba = Vec::with_capacity(w * h * 4);
     for y in 0..h {
         for x in 0..w {
             let o = y * stride + x * channels;
-            let px = data.get(o..o + channels)?;
+            let px = &data[o..o + channels];
             let a = if alpha { px[3] } else { 255 };
             let pm = |c: u8| ((u16::from(c) * u16::from(a) + 127) / 255) as u8;
             rgba.extend_from_slice(&[pm(px[0]), pm(px[1]), pm(px[2]), a]);
@@ -482,6 +491,25 @@ mod tests {
             .unwrap();
         let image = raw_image(&Value::Structure(s)).unwrap();
         assert_eq!((image.width(), image.height()), (1, 1));
+    }
+
+    #[test]
+    fn bad_strides_are_refused() {
+        // A stride shorter than a row, negative, or so big the offsets
+        // would overflow: no picture, and no panic.
+        for stride in [3i32, -1, i32::MIN, i32::MAX] {
+            let s = zbus::zvariant::StructureBuilder::new()
+                .add_field(2i32)
+                .add_field(2i32)
+                .add_field(stride)
+                .add_field(false)
+                .add_field(8i32)
+                .add_field(3i32)
+                .add_field(vec![0u8; 12])
+                .build()
+                .unwrap();
+            assert!(raw_image(&Value::Structure(s)).is_none(), "stride {stride}");
+        }
     }
 
     #[test]

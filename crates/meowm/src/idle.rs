@@ -41,8 +41,6 @@ pub struct Idle {
     /// Input before this is ignored: after turning the monitors off by
     /// hand, the key's release would turn them right back on.
     deaf_until: Option<Instant>,
-    /// When the locker was last started, so it isn't started twice.
-    locker_started: Option<Instant>,
     /// Apps (video players) holding idle off.
     pub inhibited: bool,
 }
@@ -59,10 +57,23 @@ impl Idle {
             dim_commit: std::cell::Cell::new((0.0, CommitCounter::default())),
             timer: None,
             deaf_until: None,
-            locker_started: None,
             inhibited: false,
         }
     }
+}
+
+/// How long after the last input the next idle stage is due: the soonest
+/// one not done yet that is still ahead. A stage that was reached but
+/// couldn't happen waits for the next input, instead of being tried again
+/// and again (a timer firing at once, forever).
+fn next_stage(
+    stages: impl IntoIterator<Item = (Option<Duration>, bool)>,
+    elapsed: Duration,
+) -> Option<Duration> {
+    stages
+        .into_iter()
+        .filter_map(|(at, done)| at.filter(|at| !done && *at > elapsed))
+        .min()
 }
 
 fn fade(duration_ms: u32) -> meowm_config::Animation {
@@ -118,19 +129,17 @@ impl State {
         }
         let cfg = &self.meow.config.idle;
         let idle = &self.meow.idle;
-        let next = [
+        let elapsed = idle.last_activity.elapsed();
+        let stages = [
             (cfg.dim, idle.dimmed),
             (cfg.lock, self.meow.is_locked()),
             (cfg.screen_off, idle.off),
             (cfg.suspend, idle.suspended),
-        ]
-        .into_iter()
-        .filter_map(|(t, done)| t.filter(|_| !done))
-        .min();
-        let Some(next) = next else {
+        ];
+        let Some(next) = next_stage(stages, elapsed) else {
             return;
         };
-        let delay = (idle.last_activity + next).saturating_duration_since(Instant::now());
+        let delay = next.saturating_sub(elapsed);
         self.meow.idle.timer = self
             .meow
             .loop_handle
@@ -179,24 +188,9 @@ impl State {
         self.arm_idle_timer();
     }
 
-    /// Starts the screen locker, unless the screen is locked or one is
-    /// starting.
+    /// Locks the screen (see `lock`).
     pub fn lock(&mut self) {
-        let recent = self
-            .meow
-            .idle
-            .locker_started
-            .is_some_and(|t| t.elapsed() < Duration::from_secs(3));
-        if self.meow.is_locked() || recent {
-            return;
-        }
-        let locker = self.meow.config.idle.locker.clone();
-        if locker.is_empty() {
-            warn!("idle.locker is empty: nothing to lock the screen with");
-            return;
-        }
-        self.meow.idle.locker_started = Some(Instant::now());
-        crate::spawn::spawn(locker, &self.meow);
+        self.lock_screen();
     }
 
     pub fn power_off_monitors(&mut self) {
@@ -228,8 +222,9 @@ impl State {
         }
     }
 
-    /// Locks, then lets the computer sleep once the locker has had time to
-    /// draw (or after `LOCK_TIMEOUT`).
+    /// Locks, then lets the computer sleep once every monitor shows the
+    /// lock screen (or after `LOCK_TIMEOUT`, for monitors that are off and
+    /// draw nothing), so it wakes up showing the lock and not the desktop.
     fn lock_for_sleep(&mut self) {
         if !self.meow.config.idle.lock_before_sleep {
             self.meow.services.sleep_ready();
@@ -237,23 +232,17 @@ impl State {
         }
         self.lock();
         let started = Instant::now();
-        let mut locked_at: Option<Instant> = None;
         let polled = self.meow.loop_handle.insert_source(
-            Timer::from_duration(Duration::from_millis(50)),
+            Timer::from_duration(Duration::from_millis(20)),
             move |_, _, state| {
-                let now = Instant::now();
-                if state.meow.is_locked() {
-                    let at = *locked_at.get_or_insert(now);
-                    // Give the locker a few frames to show up.
-                    if now - at < Duration::from_millis(250) {
-                        return TimeoutAction::ToDuration(Duration::from_millis(50));
-                    }
-                } else if now - started < LOCK_TIMEOUT {
-                    return TimeoutAction::ToDuration(Duration::from_millis(50));
+                // A frame or two on screen after it was drawn.
+                if state.meow.lock_settled(Duration::from_millis(50)) {
+                    info!("locked; sleeping");
+                } else if started.elapsed() < LOCK_TIMEOUT {
+                    return TimeoutAction::ToDuration(Duration::from_millis(20));
                 } else {
-                    warn!("the locker did not lock in time; sleeping anyway");
+                    warn!("the lock screen wasn't drawn in time; sleeping anyway");
                 }
-                info!("locked; sleeping");
                 state.meow.services.sleep_ready();
                 TimeoutAction::Drop
             },
@@ -303,5 +292,30 @@ impl Meow {
 
     pub fn dim_animating(&self, now: std::time::Duration) -> bool {
         !self.idle.dim.is_done(now)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stages_come_in_order_and_never_twice() {
+        let s = Duration::from_secs;
+        let stages = |locked| {
+            [
+                (Some(s(240)), false),
+                (Some(s(300)), locked),
+                (Some(s(360)), false),
+                (None, false),
+            ]
+        };
+        assert_eq!(next_stage(stages(false), s(0)), Some(s(240)));
+        assert_eq!(next_stage(stages(false), s(250)), Some(s(300)));
+        // Lock time passed without locking: on to the next stage, not
+        // the lock again right away.
+        assert_eq!(next_stage(stages(false), s(310)), Some(s(360)));
+        assert_eq!(next_stage(stages(true), s(250)), Some(s(360)));
+        assert_eq!(next_stage(stages(false), s(400)), None);
     }
 }

@@ -11,7 +11,7 @@ pub struct Idle {
     /// Darken the screens after this long without input.
     #[serde(deserialize_with = "duration")]
     pub dim: Option<Duration>,
-    /// Lock (start `locker`).
+    /// Lock the screen.
     #[serde(deserialize_with = "duration")]
     pub lock: Option<Duration>,
     /// Turn the monitors off.
@@ -20,8 +20,9 @@ pub struct Idle {
     /// Suspend the computer.
     #[serde(deserialize_with = "duration")]
     pub suspend: Option<Duration>,
-    /// The screen locker, as a command: program and arguments.
-    pub locker: Vec<String>,
+    /// Was the command of an external screen locker. meowm locks the
+    /// screen itself now; still accepted so older configs load, ignored.
+    pub locker: Option<serde::de::IgnoredAny>,
     /// Lock before the computer sleeps (lid closed, suspend), so it wakes
     /// up locked.
     pub lock_before_sleep: bool,
@@ -37,7 +38,7 @@ impl Default for Idle {
             lock: None,
             screen_off: None,
             suspend: None,
-            locker: vec!["swaylock".into(), "-f".into()],
+            locker: None,
             lock_before_sleep: false,
             dim_amount: 0.5,
         }
@@ -144,7 +145,8 @@ mod tests {
         assert_eq!(w.idle.dim, Some(Duration::from_secs(240)));
         assert_eq!(w.idle.lock, Some(Duration::from_secs(300)));
         assert_eq!(w.idle.screen_off, None);
-        assert_eq!(w.idle.locker, ["swaylock"]);
+        // Left over from when meowm used an external locker: still loads.
+        assert!(w.idle.locker.is_some());
         assert!(!w.idle.lock_before_sleep);
     }
 }

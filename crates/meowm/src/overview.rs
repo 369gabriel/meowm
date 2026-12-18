@@ -58,7 +58,7 @@ impl Meow {
         !self.overview.is_done(now)
     }
 
-    fn set_overview(&mut self, open: bool) {
+    pub(crate) fn set_overview(&mut self, open: bool) {
         if open == self.overview_open {
             return;
         }
@@ -173,7 +173,7 @@ impl Meow {
 
 impl State {
     /// Re-picks what the pointer is over, as if it had moved.
-    fn refresh_pointer_focus(&mut self) {
+    pub(crate) fn refresh_pointer_focus(&mut self) {
         let pointer = self.meow.seat.get_pointer().expect("seat has a pointer");
         let pos = pointer.current_location();
         let time = self.meow.start_time.elapsed().as_millis() as u32;

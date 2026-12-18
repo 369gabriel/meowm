@@ -9,3 +9,5 @@ license.workspace = true
 meowm-config.workspace = true
 tiny-skia = "0.11"
 cosmic-text = "0.19"
+# Local time (localtime_r, strftime).
+libc = "0.2"

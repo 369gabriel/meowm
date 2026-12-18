@@ -52,7 +52,6 @@ use smithay::{
             data_device::DataDeviceState, ext_data_control,
             primary_selection::PrimarySelectionState, wlr_data_control,
         },
-        session_lock::{LockSurface, SessionLockManagerState},
         shell::{
             wlr_layer::{KeyboardInteractivity, Layer, WlrLayerShellState},
             xdg::{XdgShellState, decoration::XdgDecorationState},
@@ -70,7 +69,6 @@ use tracing::{info, warn};
 use crate::{
     backend::Backend,
     cursor::CursorManager,
-    handlers::LockState,
     input::binds::BindTable,
     layout::{AddOptions, Layout, LayoutElement, Options, Rect},
 };
@@ -107,9 +105,10 @@ pub struct Meow {
     /// until something else is chosen.
     pub layer_focus: Option<LayerSurface>,
 
-    pub lock: LockState,
-    /// The locker's surface for each output.
-    pub lock_surfaces: Vec<(Output, LockSurface)>,
+    /// The lock screen, while the session is locked.
+    pub lock: Option<crate::lock::Lock>,
+    /// Checks lock-screen passwords.
+    pub auth: crate::auth::Auth,
     /// Surfaces that keep the screen awake (video players).
     pub idle_inhibitors: Vec<WlSurface>,
 
@@ -173,7 +172,6 @@ pub struct Meow {
     /// see either.
     pub bound_buttons: Vec<u32>,
     pub ipc: Option<crate::ipc::IpcServer>,
-    pub session_lock_state: SessionLockManagerState,
     pub wlr_data_control_state: wlr_data_control::DataControlState,
     pub ext_data_control_state: ext_data_control::DataControlState,
     pub xdg_activation_state: XdgActivationState,
@@ -328,12 +326,12 @@ impl Meow {
         let binds = BindTable::compile(&config, nested);
         let cursor = CursorManager::new(&config.cursor);
         let layout = Layout::new(Options::from_config(&config));
+        let auth = crate::auth::Auth::new(&loop_handle);
 
         Ok(Self {
             compositor_state: CompositorState::new::<State>(&dh),
             xdg_shell_state: XdgShellState::new::<State>(&dh),
             layer_shell_state: WlrLayerShellState::new_with_filter::<State, _>(&dh, is_privileged),
-            session_lock_state: SessionLockManagerState::new::<State, _>(&dh, is_privileged),
             screencopy: crate::screencopy::ScreencopyState::new(&dh),
             wlr_toplevels: crate::handlers::WlrToplevelState::new(&dh),
             output_management: crate::output_management::OutputManagementState::new(&dh),
@@ -432,8 +430,8 @@ impl Meow {
             unmapped: Vec::new(),
             popups: PopupManager::default(),
             layer_focus: None,
-            lock: LockState::Unlocked,
-            lock_surfaces: Vec::new(),
+            lock: None,
+            auth,
             idle_inhibitors: Vec::new(),
             seat,
             cursor_status: CursorImageStatus::default_named(),
@@ -449,6 +447,7 @@ impl Meow {
         let key = crate::output::description(&output);
         self.layout.add_monitor(&output.name(), &key, geometry);
         self.outputs.push(output);
+        self.draw_lock_cards();
     }
 
     pub fn remove_output(&mut self, output: &Output) {
@@ -461,19 +460,17 @@ impl Meow {
         self.layout.remove_monitor(&output.name());
         self.prune_wallpapers();
         self.outputs.retain(|o| o != output);
-        self.lock_surfaces.retain(|(o, _)| o != output);
+        self.lock_output_gone(output);
         self.output_management.dirty = true;
         self.screencopy_output_gone(output);
-        // A lock waiting on this output's frame may now be complete.
-        self.loop_handle
-            .insert_idle(|state| state.confirm_lock_if_shown());
     }
 
     /// Updates the layout after an output changed mode, scale or position.
     pub fn output_resized(&mut self, output: &Output) {
         self.output_management.dirty = true;
         self.update_working_area(output);
-        self.resize_lock_surface(output);
+        // Its scale may have changed.
+        self.draw_lock_cards();
     }
 
     /// Gives the layout the part of `output` that panels don't reserve.
@@ -622,9 +619,8 @@ impl Meow {
         let mon = self.layout.monitor_at(pos)?;
         let output = self.output_by_name(&mon.name)?;
         if self.is_locked() {
-            let lock = self.lock_surface(output)?;
-            let origin = mon.geometry.loc.to_f64();
-            return Some((lock.wl_surface().clone(), origin));
+            // The lock screen is meowm's own: no app gets the pointer.
+            return None;
         }
         let layer = |layers: &[Layer]| self.layer_at(pos, layers).map(|(_, s, loc)| (s, loc));
         if self.overview_shown() {
@@ -872,19 +868,12 @@ impl State {
         self.update_focus();
     }
 
-    /// What should have the keyboard: the lock screen, an exclusive layer
-    /// surface, or the focused window.
+    /// What should have the keyboard: nothing while locked (the lock
+    /// screen is meowm's own), else an exclusive layer surface or the
+    /// focused window.
     fn wanted_focus(&self) -> Option<WlSurface> {
         if self.meow.is_locked() {
-            let active = self
-                .meow
-                .layout
-                .active_monitor()
-                .and_then(|m| self.meow.output_by_name(&m.name));
-            active
-                .and_then(|o| self.meow.lock_surface(o))
-                .or_else(|| self.meow.lock_surfaces.first().map(|(_, s)| s))
-                .map(|s| s.wl_surface().clone())
+            None
         } else {
             self.meow.layer_focus_or_window()
         }
@@ -905,15 +894,6 @@ impl State {
     pub fn post_render(&mut self, output: &Output, states: &RenderElementStates) {
         self.lock_frame_drawn(output);
         let meow = &self.meow;
-        if let Some(lock) = meow.lock_surface(output) {
-            send_frames_surface_tree(
-                lock.wl_surface(),
-                output,
-                meow.start_time.elapsed(),
-                None,
-                |_, _| Some(output.clone()),
-            );
-        }
         let time = meow.start_time.elapsed();
         let throttle = Some(Duration::from_secs(1));
 

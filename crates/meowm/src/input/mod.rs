@@ -53,6 +53,14 @@ enum KeyAction {
     ChangeVt(i32),
     /// Escape or Enter while the overview is open.
     Overview(u32),
+    /// A key for the lock screen's password field: the keysym with
+    /// modifiers applied, the character it types, Ctrl, Caps Lock.
+    Lock {
+        sym: u32,
+        ch: Option<char>,
+        ctrl: bool,
+        caps_lock: bool,
+    },
 }
 
 /// Keys whose press triggered a binding: their release is swallowed, and a
@@ -269,7 +277,26 @@ impl State {
                     let vt = (modified - keysyms::KEY_XF86Switch_VT_1 + 1) as i32;
                     return FilterResult::Intercept(Some(KeyAction::ChangeVt(vt)));
                 }
-                let Some(sym) = keysym.raw_latin_sym_or_raw_current_sym() else {
+                let latin = keysym.raw_latin_sym_or_raw_current_sym();
+                if locked {
+                    // Every key belongs to the lock screen, but for the
+                    // bindings allowed while locked (volume, media keys).
+                    state.meow.held_keys.0.insert(keycode, None);
+                    if let Some(bind) = latin
+                        .and_then(|sym| state.meow.binds.lookup(mods_of(mods), sym))
+                        .filter(|b| b.allow_when_locked)
+                    {
+                        return FilterResult::Intercept(Some(KeyAction::Bind(bind.clone())));
+                    }
+                    let sym = keysym.modified_sym();
+                    return FilterResult::Intercept(Some(KeyAction::Lock {
+                        sym: sym.raw(),
+                        ch: sym.key_char(),
+                        ctrl: mods.ctrl,
+                        caps_lock: mods.caps_lock,
+                    }));
+                }
+                let Some(sym) = latin else {
                     return FilterResult::Forward;
                 };
                 if state.meow.region_picker.is_some() || state.meow.share_picker.is_some() {
@@ -298,7 +325,7 @@ impl State {
                     found.map_or("not bound".into(), |b| b.action.to_string()),
                 );
                 match found {
-                    Some(bind) if !locked || bind.allow_when_locked => {
+                    Some(bind) => {
                         state.meow.held_keys.0.insert(keycode, None);
                         FilterResult::Intercept(Some(KeyAction::Bind(bind.clone())))
                     }
@@ -311,10 +338,16 @@ impl State {
             Some(Some(KeyAction::Bind(bind))) => {
                 self.do_action(bind.action.clone());
                 if bind.repeat {
-                    self.start_bind_repeat(keycode, bind.action);
+                    self.start_bind_repeat(keycode, bind.action, bind.allow_when_locked);
                 }
             }
             Some(Some(KeyAction::ChangeVt(vt))) => self.backend.change_vt(vt),
+            Some(Some(KeyAction::Lock {
+                sym,
+                ch,
+                ctrl,
+                caps_lock,
+            })) => self.lock_key(sym, ch, ctrl, caps_lock),
             Some(Some(KeyAction::Overview(sym))) => {
                 self.overview_key(sym);
             }
@@ -328,8 +361,14 @@ impl State {
         }
     }
 
-    /// Repeats a held binding at the keyboard's repeat rate.
-    fn start_bind_repeat(&mut self, keycode: Keycode, action: meowm_config::Action) {
+    /// Repeats a held binding at the keyboard's repeat rate. One not
+    /// allowed while locked stops when the screen locks under it.
+    fn start_bind_repeat(
+        &mut self,
+        keycode: Keycode,
+        action: meowm_config::Action,
+        allowed_when_locked: bool,
+    ) {
         let kb = &self.meow.config.input.keyboard;
         if kb.repeat_rate == 0 || !self.meow.held_keys.0.contains_key(&keycode) {
             return;
@@ -340,6 +379,9 @@ impl State {
             .meow
             .loop_handle
             .insert_source(Timer::from_duration(delay), move |_, _, state| {
+                if state.meow.is_locked() && !allowed_when_locked {
+                    return TimeoutAction::Drop;
+                }
                 state.do_action(action.clone());
                 TimeoutAction::ToDuration(interval)
             })

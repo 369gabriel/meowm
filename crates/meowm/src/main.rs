@@ -3,6 +3,7 @@
 mod actions;
 mod anim;
 mod animations;
+mod auth;
 mod backend;
 mod closing;
 mod config_watch;
@@ -13,6 +14,7 @@ mod idle;
 mod input;
 mod ipc;
 mod layout;
+mod lock;
 mod msg;
 mod osd;
 mod output;
@@ -94,10 +96,18 @@ enum Command {
         #[command(subcommand)]
         cmd: msg::MsgCommand,
     },
+    /// Checks the lock screen's password with PAM: meowm runs this
+    /// itself, with the password on stdin.
+    #[command(hide = true)]
+    AuthHelper,
 }
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
+    if let Some(Command::AuthHelper) = cli.command {
+        // No logging setup: it would open meowm's log file.
+        return auth::helper_main();
+    }
     // On a TTY nobody sees stderr while meowm runs: log to a file too.
     let log_file = (cli.command.is_none() && pick_backend(cli.backend) == BackendKind::Udev)
         .then(open_log_file)
@@ -117,6 +127,7 @@ fn main() -> ExitCode {
                 ExitCode::FAILURE
             }
         },
+        Some(Command::AuthHelper) => auth::helper_main(),
         Some(Command::Outputs) => match drm_info::print_outputs() {
             Ok(()) => ExitCode::SUCCESS,
             Err(err) => {

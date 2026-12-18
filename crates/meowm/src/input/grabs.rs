@@ -333,9 +333,10 @@ impl PointerGrab<State> for ResizeGrab {
         // A max of 0 means no limit. A client may send a max below its min:
         // the min wins (and `clamp` would panic otherwise).
         let clamp = |v: i32, lo: i32, hi: i32| {
-            let lo = lo + border;
+            // Sizes come from the client: never let them overflow.
+            let lo = lo.saturating_add(border);
             let hi = if hi > 0 {
-                (hi + border).max(lo)
+                hi.saturating_add(border).max(lo)
             } else {
                 i32::MAX
             };

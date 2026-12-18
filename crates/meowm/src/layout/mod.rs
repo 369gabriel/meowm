@@ -906,7 +906,11 @@ impl<W: LayoutElement> Layout<W> {
     pub fn adjust_master_count(&mut self, adjust: Adjust<i32>) {
         if let Some(ws) = self.active_monitor_mut().map(Monitor::active_workspace_mut) {
             let current = i32::try_from(ws.master_count).unwrap_or(i32::MAX);
-            ws.master_count = adjust.apply(current).clamp(0, 64) as u32;
+            let wanted = match adjust {
+                Adjust::Set(v) => v,
+                Adjust::Delta(d) => current.saturating_add(d),
+            };
+            ws.master_count = wanted.clamp(0, 64) as u32;
             self.arrange();
         }
     }

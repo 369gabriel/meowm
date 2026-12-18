@@ -95,7 +95,14 @@ pub fn load(path: &Path) -> Result<Config, ConfigError> {
     if !path.exists() {
         return Ok(Config::default());
     }
-    Config::load(path)
+    let config = Config::load(path)?;
+    if config.idle.locker.is_some() {
+        warn!(
+            "idle.locker is ignored: meowm has its own lock screen now; remove it from {}",
+            path.display()
+        );
+    }
+    Ok(config)
 }
 
 impl State {

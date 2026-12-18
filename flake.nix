@@ -26,6 +26,7 @@
           pixman
           libpulseaudio
           fontconfig
+          linux-pam # the lock screen's password check
           # Monitor names from EDID. The crate wants 0.3: newer nixpkgs call
           # it libdisplay-info_0_3, older ones (May 2026) libdisplay-info.
           (pkgs.libdisplay-info_0_3 or pkgs.libdisplay-info)
@@ -123,6 +124,8 @@
           config = lib.mkIf cfg.enable {
             environment.systemPackages = [ cfg.package ];
             services.displayManager.sessionPackages = [ cfg.package ];
+            # The lock screen checks passwords with this PAM service.
+            security.pam.services.meowm = { };
             xdg.portal = {
               enable = true;
               extraPortals = [

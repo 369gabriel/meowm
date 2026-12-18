@@ -247,17 +247,8 @@ impl Meow {
         self.dim_elements(output, &mut elements);
 
         if self.is_locked() {
-            // Only the locker; until it has drawn, a blank screen.
-            if let Some(lock) = self.lock_surface(output) {
-                elements.extend(render_elements_from_surface_tree(
-                    renderer,
-                    lock.wl_surface(),
-                    (0, 0),
-                    scale,
-                    1.0,
-                    Kind::Unspecified,
-                ));
-            }
+            // The lock screen and nothing else.
+            self.lock_elements(renderer, output, &mut elements);
             return elements;
         }
         if self.region_picker.is_some() {

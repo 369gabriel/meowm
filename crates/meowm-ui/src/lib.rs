@@ -1,4 +1,5 @@
-//! meowm-ui: the small toolkit meowm-shell draws with.
+//! meowm-ui: the small toolkit meowm-shell (and meowm, for its own
+//! labels and the lock screen) draws with.
 //!
 //! Drawing is on the CPU into shared-memory buffers: tiny-skia for shapes
 //! and icons, cosmic-text and swash for text. Views are rebuilt from state
@@ -9,6 +10,7 @@
 pub mod icons;
 pub mod image;
 pub mod text;
+pub mod time;
 pub mod view;
 
 pub use icons::Icon;

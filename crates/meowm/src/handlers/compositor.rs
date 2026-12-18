@@ -36,22 +36,6 @@ impl CompositorHandler for State {
             .compositor_state
     }
 
-    fn destroyed(&mut self, surface: &WlSurface) {
-        if let Some(output) = self.meow.lock_surface_output(surface) {
-            // Don't leave the dead locker's prompt up as if it still
-            // listened.
-            self.meow
-                .lock_surfaces
-                .retain(|(_, s)| s.wl_surface() != surface);
-            if self.meow.is_locked() {
-                tracing::warn!(
-                    "the screen locker died; the session stays locked until a new one unlocks it"
-                );
-            }
-            self.queue_redraw(&output);
-        }
-    }
-
     fn commit(&mut self, surface: &WlSurface) {
         on_commit_buffer_handler::<Self>(surface);
         self.backend.early_import(surface);
@@ -73,10 +57,6 @@ impl CompositorHandler for State {
                     self.update_toplevel_handle(&window);
                 }
                 self.queue_redraw_for_window(&window);
-                return;
-            }
-            if let Some(output) = self.meow.lock_surface_output(&root) {
-                self.queue_redraw(&output);
                 return;
             }
 

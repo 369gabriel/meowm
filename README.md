@@ -266,10 +266,11 @@ monitor scale. It is configured in `[shell]` of the same file.
 <summary><b>Desktop tools and protocols</b></summary>
 
 - panels, docks and wallpapers (layer shell: waybar, swaybg)
-- screen lockers (swaylock). If the locker crashes the session stays
-  locked; start a new one to get back in. swaylock checks your password
-  through PAM, so it needs a `/etc/pam.d/swaylock`; without one every
-  password is refused. On NixOS: `security.pam.services.swaylock = {};`
+- a built-in lock screen (the `lock` action, `idle.lock`, and
+  `idle.lock_before_sleep`). It checks your password through PAM with the
+  `meowm` service, or `login` when there is no `/etc/pam.d/meowm`. On
+  NixOS the module adds `security.pam.services.meowm`. Other screen
+  lockers (swaylock and the like) aren't supported.
 - screenshots and screen recording (grim, wf-recorder), and screen sharing
   in OBS, browsers and calls through the portal (see
   [Screen sharing](#screen-sharing))
@@ -429,7 +430,7 @@ xdg-desktop-portal-wlr, put `meowm-portals.conf` in
 | Mod+Comma / Mod+Period | more / fewer masters |
 | Mod+left drag / Mod+right drag | tiled: swap places / move the master split; floating: move / resize |
 | Print / Alt+Print / Ctrl+Print / Shift+Print | screenshot a region / window / monitor / all monitors |
-| Mod+Alt+L | lock (`idle.locker`) |
+| Mod+Alt+L | lock the screen |
 | Mod+N / Mod+Shift+N | notification center / close the popups |
 | Mod+Ctrl+N | do-not-disturb on or off |
 | Mod+Ctrl+R | power menu |

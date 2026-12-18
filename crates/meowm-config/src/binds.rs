@@ -171,7 +171,8 @@ fn parse_special(key: &str, mods: Mods) -> Option<Result<Trigger, String>> {
     if !matches!(kind, "swipe" | "pinch" | "hold") {
         return None;
     }
-    let usage = "write gestures as swipe:<fingers>:<up|down|left|right>,                  pinch:<fingers>:<in|out> or hold:<fingers>";
+    let usage = "write gestures as swipe:<fingers>:<up|down|left|right>, \
+                 pinch:<fingers>:<in|out> or hold:<fingers>";
     let fingers: Option<u8> = parts.next().and_then(|f| f.parse().ok());
     let arg = parts.next();
     let trigger = match (kind, fingers, arg) {

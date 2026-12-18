@@ -602,7 +602,7 @@ impl State {
 
     /// Closes the picker, sending the area (or the monitor under the
     /// pointer) to `dest`; `None` cancels.
-    fn end_region_picker(&mut self, dest: Option<ScreenshotDest>) {
+    pub(crate) fn end_region_picker(&mut self, dest: Option<ScreenshotDest>) {
         let Some(picker) = self.meow.region_picker.take() else {
             return;
         };

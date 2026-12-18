@@ -5,11 +5,9 @@ mod compositor;
 mod input_method;
 mod layer_shell;
 mod protocols;
-mod session_lock;
 mod wlr_toplevel;
 mod xdg_shell;
 
-pub use session_lock::LockState;
 pub use wlr_toplevel::WlrToplevelState;
 
 use std::os::fd::OwnedFd;

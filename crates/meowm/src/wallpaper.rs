@@ -222,9 +222,7 @@ impl Meow {
 
     /// Whether anything may be blurred, so the blurred wallpaper is needed.
     pub fn blur_in_use(&self) -> bool {
-        self.config.decoration.blur.enable
-            || self.config.rules.iter().any(|r| r.blur == Some(true))
-            || self.config.layer_rules.iter().any(|r| r.blur == Some(true))
+        self.config.blur_in_use()
     }
 
     /// What blurred windows on `output` show behind them, once ready.

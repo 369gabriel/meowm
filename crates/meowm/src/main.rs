@@ -5,6 +5,7 @@ mod anim;
 mod animations;
 mod auth;
 mod backend;
+mod background_effect;
 mod closing;
 mod config_watch;
 mod cursor;

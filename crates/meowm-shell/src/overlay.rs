@@ -4,9 +4,9 @@
 //! asked for, and drawn once the compositor agrees).
 
 use meowm_config::Color;
-use meowm_ui::{Node, Scaled, Scene, Text, layout_panel, paint};
+use meowm_ui::{Node, Rect, Scaled, Scene, Text, layout_panel, paint};
 use smithay_client_toolkit::{
-    compositor::CompositorState,
+    compositor::{CompositorState, Region},
     reexports::{
         client::{
             QueueHandle,
@@ -28,8 +28,15 @@ use smithay_client_toolkit::{
 };
 use tiny_skia::Pixmap;
 use tracing::warn;
+use wayland_protocols::ext::background_effect::v1::client::{
+    ext_background_effect_manager_v1::ExtBackgroundEffectManagerV1,
+    ext_background_effect_surface_v1::ExtBackgroundEffectSurfaceV1,
+};
 
 use crate::{App, model::Msg};
+
+/// Where in a laid out scene (physical pixels) the blur goes.
+pub type BlurRegion = fn(&Scene<Msg>) -> Vec<Rect>;
 
 /// Where and how an overlay sits.
 pub struct Placement {
@@ -41,6 +48,9 @@ pub struct Placement {
     pub keyboard: KeyboardInteractivity,
     /// Logical width.
     pub width: u32,
+    /// Tell meowm where to blur behind it (if blurred at all), instead of
+    /// behind all of it: for content with see-through gaps.
+    pub blur_region: Option<BlurRegion>,
 }
 
 pub struct Overlay {
@@ -60,6 +70,8 @@ pub struct Overlay {
     pub hovered: Option<u64>,
     pool: SlotPool,
     pixmap: Option<Pixmap>,
+    /// Gives the blur region, when the placement asked for one.
+    effect: Option<(ExtBackgroundEffectSurfaceV1, BlurRegion)>,
 }
 
 impl Overlay {
@@ -71,6 +83,7 @@ impl Overlay {
         shm: &Shm,
         viewporter: Option<&WpViewporter>,
         fractional: Option<&WpFractionalScaleManagerV1>,
+        effects: Option<&ExtBackgroundEffectManagerV1>,
         output: &WlOutput,
         integer_scale: i32,
         place: &Placement,
@@ -78,6 +91,9 @@ impl Overlay {
         let surface = compositor.create_surface(qh);
         let viewport = viewporter.map(|v| v.get_viewport(&surface, qh, ()));
         let fractional = fractional.map(|f| f.get_fractional_scale(&surface, qh, surface.clone()));
+        let effect = effects
+            .zip(place.blur_region)
+            .map(|(m, region)| (m.get_background_effect(&surface, qh, ()), region));
         let layer = layer_shell.create_layer_surface(
             qh,
             surface,
@@ -116,6 +132,7 @@ impl Overlay {
             hovered: None,
             pool,
             pixmap: None,
+            effect,
         })
     }
 
@@ -129,9 +146,11 @@ impl Overlay {
 
     /// Lays out `view` and draws it on `background` with corners rounded
     /// by `radius` (logical). A new height is asked for first, if needed.
+    #[allow(clippy::too_many_arguments)]
     pub fn draw(
         &mut self,
         qh: &QueueHandle<App>,
+        compositor: &CompositorState,
         text: &mut Text,
         view: &Node<Msg>,
         background: Color,
@@ -198,6 +217,18 @@ impl Overlay {
             None => surface.set_buffer_scale(scale as i32),
         }
         surface.damage_buffer(0, 0, pw as i32, ph as i32);
+        if let Some((effect, blur_region)) = &self.effect
+            && let Ok(region) = Region::new(compositor)
+        {
+            // In surface coordinates: logical pixels.
+            for r in blur_region(&self.scene) {
+                let (x, y) = ((r.x / scale).round(), (r.y / scale).round());
+                let w = ((r.x + r.w) / scale).round() - x;
+                let h = ((r.y + r.h) / scale).round() - y;
+                region.add(x as i32, y as i32, w as i32, h as i32);
+            }
+            effect.set_blur_region(Some(region.wl_region()));
+        }
         surface.frame(qh, surface.clone());
         self.frame_pending = true;
         if buffer.attach_to(surface).is_ok() {
@@ -208,6 +239,9 @@ impl Overlay {
 
 impl Drop for Overlay {
     fn drop(&mut self) {
+        if let Some((effect, _)) = self.effect.take() {
+            effect.destroy();
+        }
         if let Some(v) = self.viewport.take() {
             v.destroy();
         }

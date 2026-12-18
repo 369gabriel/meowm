@@ -154,7 +154,8 @@ pub enum DragTiled {
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct General {
-    /// Command line run by `spawn-terminal`.
+    /// Command line run by `spawn-terminal`. Empty: `$TERMINAL`, else the
+    /// first installed of [`TERMINALS`]; see [`General::terminal_command`].
     pub terminal: String,
     /// What `Mod` means in bindings.
     pub mod_key: ModKey,
@@ -181,7 +182,7 @@ pub struct General {
 impl Default for General {
     fn default() -> Self {
         Self {
-            terminal: "kitty".into(),
+            terminal: String::new(),
             mod_key: ModKey::Super,
             mod_key_nested: ModKey::Alt,
             focus_follows_mouse: true,
@@ -191,6 +192,47 @@ impl Default for General {
             default_binds: true,
             autostart: Vec::new(),
         }
+    }
+}
+
+/// Terminals tried, in order, when `general.terminal` is empty and
+/// `$TERMINAL` isn't set.
+pub const TERMINALS: &[&str] = &[
+    "kitty",
+    "foot",
+    "alacritty",
+    "ghostty",
+    "wezterm",
+    "konsole",
+    "kgx",
+    "ptyxis",
+    "gnome-terminal",
+    "xfce4-terminal",
+    "tilix",
+    "terminator",
+    "xterm",
+];
+
+impl General {
+    /// The command line `spawn-terminal` runs: `terminal` when set, else
+    /// `$TERMINAL`, else the first of [`TERMINALS`] found in `PATH`
+    /// (`xterm` when none is).
+    pub fn terminal_command(&self) -> String {
+        let set = self.terminal.trim();
+        if !set.is_empty() {
+            return set.to_owned();
+        }
+        if let Ok(t) = std::env::var("TERMINAL")
+            && !t.trim().is_empty()
+        {
+            return t;
+        }
+        let path = std::env::var_os("PATH").unwrap_or_default();
+        TERMINALS
+            .iter()
+            .find(|t| std::env::split_paths(&path).any(|d| d.join(t).is_file()))
+            .unwrap_or(&"xterm")
+            .to_string()
     }
 }
 
@@ -718,8 +760,48 @@ impl Config {
         resolve_rules(&self.rules, app_id, title)
     }
 
+    /// Rules matching a layer surface, combined: meowm-shell's own surfaces
+    /// start from their `[shell]` settings, `[[layer_rule]]`s go over that.
     pub fn layer_rules_for(&self, namespace: &str) -> ResolvedLayerRules {
-        resolve_layer_rules(&self.layer_rules, namespace)
+        let base = match namespace {
+            "meowm-bar" => ResolvedLayerRules {
+                blur: self.shell.bar.blur,
+                corner_radius: 0,
+            },
+            "meowm-launcher" => ResolvedLayerRules {
+                blur: self.shell.launcher.blur,
+                corner_radius: self.shell.theme.panel_radius.round() as u16,
+            },
+            // The shell gives each card's area (ext-background-effect);
+            // cards are rounded like this.
+            "meowm-notifications" => ResolvedLayerRules {
+                blur: self.shell.notifications.blur,
+                corner_radius: (self.shell.theme.radius * 1.5).round() as u16,
+            },
+            _ => ResolvedLayerRules::default(),
+        };
+        resolve_layer_rules(base, &self.layer_rules, namespace)
+    }
+
+    /// The corner radius to blur behind the popups of a layer surface with
+    /// `namespace` with, if they're blurred: meowm-shell's panels hang from
+    /// its bar.
+    pub fn layer_popup_blur(&self, namespace: &str) -> Option<u16> {
+        (namespace == "meowm-bar" && self.shell.panels.blur)
+            .then(|| self.shell.theme.panel_radius.round() as u16)
+    }
+
+    /// Whether anything may be blurred, so the blurred wallpaper is needed.
+    pub fn blur_in_use(&self) -> bool {
+        let shell = &self.shell;
+        self.decoration.blur.enable
+            || self.rules.iter().any(|r| r.blur == Some(true))
+            || self.layer_rules.iter().any(|r| r.blur == Some(true))
+            || (shell.enable
+                && (shell.bar.blur
+                    || shell.panels.blur
+                    || shell.launcher.blur
+                    || shell.notifications.blur))
     }
 }
 
@@ -863,6 +945,62 @@ mod tests {
         assert_eq!(ret.action, "spawn foot".parse().unwrap());
         assert!(!ret.repeat);
         assert!(c.binds[&"XF86AudioMute".parse().unwrap()].allow_when_locked);
+    }
+
+    #[test]
+    fn shell_blur_settings_are_layer_rules() {
+        let c = Config::default();
+        assert!(!c.blur_in_use());
+        assert!(!c.layer_rules_for("meowm-bar").blur);
+
+        let c = Config::parse(
+            r#"
+            [shell.bar]
+            blur = true
+            [shell.launcher]
+            blur = true
+            [shell.theme]
+            panel_radius = 10.0
+            "#,
+        )
+        .unwrap();
+        assert!(c.blur_in_use());
+        let bar = c.layer_rules_for("meowm-bar");
+        assert!(bar.blur);
+        assert_eq!(bar.corner_radius, 0);
+        let launcher = c.layer_rules_for("meowm-launcher");
+        assert!(launcher.blur);
+        assert_eq!(launcher.corner_radius, 10);
+        assert!(!c.layer_rules_for("meowm-notifications").blur);
+        assert!(!c.layer_rules_for("waybar").blur);
+        assert_eq!(c.layer_popup_blur("meowm-bar"), None);
+
+        let c = Config::parse("[shell.panels]\nblur = true\n[shell.notifications]\nblur = true\n")
+            .unwrap();
+        assert!(c.blur_in_use());
+        assert_eq!(c.layer_popup_blur("meowm-bar"), Some(12));
+        assert_eq!(c.layer_popup_blur("waybar"), None);
+        let notes = c.layer_rules_for("meowm-notifications");
+        assert!(notes.blur);
+        assert_eq!(notes.corner_radius, 9);
+        assert!(!c.layer_rules_for("meowm-bar").blur);
+
+        // A layer rule goes over the shell's setting.
+        let c = Config::parse(
+            r#"
+            [shell.bar]
+            blur = true
+            [[layer_rule]]
+            namespace = "^meowm-bar$"
+            blur = false
+            "#,
+        )
+        .unwrap();
+        assert!(!c.layer_rules_for("meowm-bar").blur);
+
+        // No shell, no blurred wallpaper needed for it.
+        let c = Config::parse("[shell]\nenable = false\n[shell.bar]\nblur = true\n").unwrap();
+        assert!(!c.blur_in_use());
     }
 
     #[test]

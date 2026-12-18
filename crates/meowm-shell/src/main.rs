@@ -83,6 +83,10 @@ use smithay_client_toolkit::{
     shm::{Shm, ShmHandler},
 };
 use tracing::{error, info, warn};
+use wayland_protocols::ext::background_effect::v1::client::{
+    ext_background_effect_manager_v1::ExtBackgroundEffectManagerV1,
+    ext_background_effect_surface_v1::ExtBackgroundEffectSurfaceV1,
+};
 
 use crate::{
     bar::Bar,
@@ -101,7 +105,8 @@ use crate::{
     },
     settings::SettingsWindow,
     views::{
-        Look, launcher_view, panel_view, panel_width, popups_view, settings_page, settings_sidebar,
+        Look, card_rects, launcher_view, panel_view, panel_width, popups_view, settings_page,
+        settings_sidebar,
     },
 };
 
@@ -119,6 +124,9 @@ pub struct App {
     shm: Shm,
     viewporter: Option<WpViewporter>,
     fractional: Option<WpFractionalScaleManagerV1>,
+    /// ext-background-effect: where meowm blurs behind the notification
+    /// popups.
+    effects: Option<ExtBackgroundEffectManagerV1>,
     cursor_shape: Option<CursorShapeManager>,
     pointer: Option<(wl_pointer::WlPointer, Option<WpCursorShapeDeviceV1>)>,
     keyboard: Option<wl_keyboard::WlKeyboard>,
@@ -226,6 +234,9 @@ fn run() -> Result<(), String> {
         .bind::<WpFractionalScaleManagerV1, _, _>(&qh, 1..=1, ())
         .ok();
     let cursor_shape = CursorShapeManager::bind(&globals, &qh).ok();
+    let effects = globals
+        .bind::<ExtBackgroundEffectManagerV1, _, _>(&qh, 1..=1, ())
+        .ok();
 
     let text = Text::new(&config.shell.font);
     let mut app = App {
@@ -238,6 +249,7 @@ fn run() -> Result<(), String> {
         shm,
         viewporter,
         fractional,
+        effects,
         cursor_shape,
         pointer: None,
         keyboard: None,
@@ -437,6 +449,7 @@ impl App {
             model,
             config,
             qh,
+            compositor,
             ..
         } = self;
         for bar in bars {
@@ -458,7 +471,15 @@ impl App {
                 Corner::TopLeft | Corner::TopCenter | Corner::TopRight
             );
             let view = popups_view(model, config, &look, top);
-            p.draw(qh, text, &view, Color::rgba(0, 0, 0, 0), 0.0, 4000);
+            p.draw(
+                qh,
+                compositor,
+                text,
+                &view,
+                Color::rgba(0, 0, 0, 0),
+                0.0,
+                4000,
+            );
         }
         if let Some(l) = launcher
             && l.wants_draw()
@@ -466,7 +487,15 @@ impl App {
             let look = Look::new(config);
             let view = launcher_view(model, config, &look);
             let theme = &config.shell.theme;
-            l.draw(qh, text, &view, theme.panel, theme.panel_radius, 4000);
+            l.draw(
+                qh,
+                compositor,
+                text,
+                &view,
+                theme.panel,
+                theme.panel_radius,
+                4000,
+            );
         }
         if let Some(s) = &mut self.settings
             && s.wants_draw()
@@ -1080,6 +1109,7 @@ impl App {
             margin: (h / 6, 0, 0, 0),
             keyboard: KeyboardInteractivity::Exclusive,
             width: self.config.shell.launcher.width,
+            blur_region: None,
         };
         self.launcher = Overlay::new(
             &self.qh,
@@ -1088,6 +1118,7 @@ impl App {
             &self.shm,
             self.viewporter.as_ref(),
             self.fractional.as_ref(),
+            self.effects.as_ref(),
             &output,
             scale,
             &place,
@@ -1135,7 +1166,7 @@ impl App {
         if app.terminal {
             let mut term = self.config.shell.launcher.terminal.clone();
             if term.is_empty() {
-                term = meowm_ipc::split_command_line(&self.config.general.terminal)
+                term = meowm_ipc::split_command_line(&self.config.general.terminal_command())
                     .unwrap_or_default();
                 term.push("-e".into());
             }
@@ -1342,6 +1373,7 @@ impl App {
             margin,
             keyboard: KeyboardInteractivity::None,
             width: cfg.width,
+            blur_region: Some(card_rects),
         };
         self.popups = Overlay::new(
             &self.qh,
@@ -1350,6 +1382,7 @@ impl App {
             &self.shm,
             self.viewporter.as_ref(),
             self.fractional.as_ref(),
+            self.effects.as_ref(),
             &output,
             scale,
             &place,
@@ -2763,3 +2796,27 @@ delegate_xdg_window!(App);
 delegate_xdg_popup!(App);
 delegate_layer!(App);
 delegate_registry!(App);
+
+impl Dispatch<ExtBackgroundEffectManagerV1, ()> for App {
+    fn event(
+        _: &mut Self,
+        _: &ExtBackgroundEffectManagerV1,
+        _: <ExtBackgroundEffectManagerV1 as Proxy>::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+    }
+}
+
+impl Dispatch<ExtBackgroundEffectSurfaceV1, ()> for App {
+    fn event(
+        _: &mut Self,
+        _: &ExtBackgroundEffectSurfaceV1,
+        _: <ExtBackgroundEffectSurfaceV1 as Proxy>::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+    }
+}

@@ -403,7 +403,8 @@ fn default_apps(model: &Model, config: &Config, look: &Look, rows: &mut Vec<Node
     }
 
     section(look, rows, "Terminal");
-    let current = defaults::program(&config.general.terminal);
+    let terminal = config.general.terminal_command();
+    let current = defaults::program(&terminal);
     let terminals: Vec<&DesktopApp> = model
         .apps
         .iter()
@@ -415,7 +416,7 @@ fn default_apps(model: &Model, config: &Config, look: &Look, rows: &mut Vec<Node
         (chosen, set(&["general", "terminal"], Setting::Str(command)))
     });
     if !listed {
-        rows.push(note(look, &format!("Now: {}", config.general.terminal)));
+        rows.push(note(look, &format!("Now: {terminal}")));
     }
 
     for (n, kind) in Kind::ALL.into_iter().enumerate() {

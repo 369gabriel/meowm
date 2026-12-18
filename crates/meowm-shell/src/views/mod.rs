@@ -21,7 +21,7 @@ pub use self::{
     bluetooth::bluetooth_panel,
     launcher::launcher_view,
     network::{network_panel, password_ok},
-    notifications::{center_panel, popups_view},
+    notifications::{card_rects, center_panel, popups_view},
     power::{battery_panel, needs_confirm, power_panel},
     settings::{settings_page, settings_sidebar},
     tray::tray_panel,

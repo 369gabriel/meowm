@@ -140,6 +140,8 @@ pub struct Button<M> {
     pub min_height: f32,
     pub background: Option<Color>,
     pub hover: Option<Color>,
+    /// A line 1.5 logical pixels wide just inside the edge.
+    pub border: Option<Color>,
     /// A short bar under the child (the active workspace).
     pub indicator: Option<Color>,
     pub radius: f32,
@@ -161,6 +163,7 @@ impl<M> Button<M> {
             min_height: 0.0,
             background: None,
             hover: None,
+            border: None,
             indicator: None,
             radius: 0.0,
             align: Align::Center,
@@ -856,6 +859,14 @@ impl<F: Fonts> Ctx<'_, F> {
                         rect,
                         color,
                         radius,
+                    });
+                }
+                if let Some(color) = b.border {
+                    scene.ops.push(Op::Border {
+                        rect,
+                        color,
+                        radius,
+                        width: self.s(1.5).round().max(1.0),
                     });
                 }
                 if let Some(color) = b.indicator {

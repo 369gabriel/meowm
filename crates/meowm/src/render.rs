@@ -14,7 +14,7 @@ use smithay::{
     backend::renderer::{
         ImportAll, Renderer,
         element::{
-            AsRenderElements, Id, Kind,
+            Id, Kind,
             memory::MemoryRenderBufferRenderElement,
             solid::{SolidColorBuffer, SolidColorRenderElement},
             surface::{WaylandSurfaceRenderElement, render_elements_from_surface_tree},
@@ -25,6 +25,7 @@ use smithay::{
     desktop::{LayerMap, LayerSurface, PopupManager, Window, layer_map_for_output},
     input::pointer::{CursorIcon, CursorImageStatus, CursorImageSurfaceData},
     output::Output,
+    reexports::wayland_server::protocol::wl_surface::WlSurface,
     render_elements,
     utils::{Logical, Physical, Point, Rectangle, Scale, Size},
     wayland::{compositor::with_states, seat::WaylandFocus, shell::wlr_layer::Layer},
@@ -52,13 +53,22 @@ pub struct BlurCtx {
 /// blur it (as of a config generation), kept in its user data.
 #[derive(Default)]
 struct BlurState {
-    id: RefCell<Option<Id>>,
+    /// One per blurred rectangle (a surface's blur region may have several).
+    ids: RefCell<Vec<Id>>,
     rule: Cell<Option<(u64, bool, f32)>>,
 }
 
 impl BlurState {
     fn id(&self) -> Id {
-        self.id.borrow_mut().get_or_insert_with(Id::new).clone()
+        self.id_at(0)
+    }
+
+    fn id_at(&self, i: usize) -> Id {
+        let mut ids = self.ids.borrow_mut();
+        while ids.len() <= i {
+            ids.push(Id::new());
+        }
+        ids[i].clone()
     }
 }
 
@@ -175,25 +185,113 @@ fn layer_elements<R>(
             continue;
         };
         let loc = geo.loc.to_physical_precise_round(scale);
-        out.extend(surface.render_elements::<MeowElement<R>>(renderer, loc, scale, 1.0));
+        let wl = surface.wl_surface();
+        // Each popup with the blur behind it, above the surface (as
+        // Smithay's LayerSurface::render_elements draws them).
+        let popup_blur = blur.and_then(|(ctx, config)| {
+            config
+                .layer_popup_blur(surface.namespace())
+                .map(|r| (ctx, f32::from(r)))
+        });
+        for (popup, offset) in PopupManager::popups_for_surface(wl) {
+            let popup_geo = popup.geometry();
+            let origin = loc
+                + (offset - popup_geo.loc)
+                    .to_f64()
+                    .to_physical(scale)
+                    .to_i32_round();
+            out.extend(render_elements_from_surface_tree(
+                renderer,
+                popup.wl_surface(),
+                origin,
+                scale,
+                1.0,
+                Kind::Unspecified,
+            ));
+            if let Some((ctx, radius)) = popup_blur {
+                let ids = |i| {
+                    with_states(popup.wl_surface(), |s| {
+                        s.data_map.insert_if_missing(BlurState::default);
+                        s.data_map.get::<BlurState>().map(|b| b.id_at(i))
+                    })
+                    .unwrap_or_else(Id::new)
+                };
+                push_blur(
+                    renderer,
+                    ctx,
+                    popup.wl_surface(),
+                    origin,
+                    popup_geo,
+                    scale,
+                    radius,
+                    ids,
+                    out,
+                );
+            }
+        }
+        out.extend(render_elements_from_surface_tree(
+            renderer,
+            wl,
+            loc,
+            scale,
+            1.0,
+            Kind::Unspecified,
+        ));
         if let Some((ctx, config)) = blur
             && let Some(radius) = layer_blur(surface, ctx.generation, config)
         {
-            let area = Rectangle::new(loc, geo.size.to_physical_precise_round(scale));
             let state = surface.user_data().get_or_insert(BlurState::default);
-            if let Some(e) = BlurElement::new(
+            push_blur(
                 renderer,
-                &ctx.backdrop,
-                ctx.size,
-                area,
+                ctx,
+                wl,
+                loc,
+                Rectangle::from_size(geo.size),
                 scale,
-                ctx.program.clone(),
-                radius * scale.x as f32,
-                1.0,
-                state.id(),
-            ) {
-                out.push(MeowElement::Blur(e));
-            }
+                radius,
+                |i| state.id_at(i),
+                out,
+            );
+        }
+    }
+}
+
+/// The blurred wallpaper behind `surface` (whose origin is at `origin`,
+/// output-local): behind the blur region it gives, else behind `bounds`
+/// (in its own coordinates), with corners rounded by `radius` (logical).
+/// `id(i)`: a lasting id for the i-th rectangle.
+#[allow(clippy::too_many_arguments)]
+fn push_blur<R>(
+    renderer: &mut R,
+    ctx: &BlurCtx,
+    surface: &WlSurface,
+    origin: Point<i32, Physical>,
+    bounds: Rectangle<i32, Logical>,
+    scale: Scale<f64>,
+    radius: f32,
+    id: impl Fn(usize) -> Id,
+    out: &mut Vec<MeowElement<R>>,
+) where
+    R: MeowRenderer,
+    R::TextureId: Clone + Send + 'static,
+{
+    let rects =
+        crate::background_effect::blur_rects(surface, bounds).unwrap_or_else(|| vec![bounds]);
+    for (i, rect) in rects.into_iter().enumerate() {
+        let loc = origin + rect.loc.to_physical_precise_round(scale);
+        let area = Rectangle::new(loc, rect.size.to_physical_precise_round(scale));
+        if let Some(e) = BlurElement::new(
+            renderer,
+            &ctx.backdrop,
+            ctx.size,
+            area,
+            scale,
+            ctx.program.clone(),
+            radius * scale.x as f32,
+            1.0,
+            id(i),
+        ) {
+            out.push(MeowElement::Blur(e));
         }
     }
 }

@@ -122,7 +122,10 @@ share, credited [there](docs/rices/README.md#wallpapers-and-credits).
 - rounded corners (`decoration.corner_radius`), borders that follow them,
   and soft shadows (`[decoration.shadow]`)
 - blur behind translucent windows and bars (`[decoration.blur]`, per
-  window with `[[rule]] blur`, per bar or panel with `[[layer_rule]]`). It
+  window with `[[rule]] blur`, `blur = true` in `[shell.bar]`,
+  `[shell.panels]`, `[shell.launcher]` and `[shell.notifications]`, other
+  bars and launchers with `[[layer_rule]]`; those that say where they want
+  it, with ext-background-effect, get it only there). It
   blurs the wallpaper, not the windows behind, so it costs almost nothing:
   the blurred copy is made once, when the wallpaper loads
 - an overview (Mod+O, or a 4-finger swipe up): each monitor zooms out to
@@ -410,7 +413,7 @@ xdg-desktop-portal-wlr, put `meowm-portals.conf` in
 
 | Keys | Action |
 |---|---|
-| Mod+Return | terminal (`general.terminal`, default kitty) |
+| Mod+Return | terminal (`general.terminal`; unset: `$TERMINAL` or the first one installed) |
 | Mod+R | app launcher |
 | Mod+S | settings |
 | Mod+Q | close window |

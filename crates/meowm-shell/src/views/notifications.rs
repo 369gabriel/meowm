@@ -3,7 +3,7 @@
 use std::time::SystemTime;
 
 use meowm_config::{Color, Config, shell::Shell};
-use meowm_ui::{Align, Button, Icon, Node, Stack, Toggle};
+use meowm_ui::{Align, Button, Icon, Node, Rect, Scene, Stack, Toggle};
 
 use super::{Look, alpha, bar_button, key};
 use crate::{
@@ -18,6 +18,8 @@ pub const CENTER_WIDTH: u32 = 380;
 const CENTER_ROWS: usize = 5;
 const PAD: f32 = 12.0;
 const ICON: f32 = 36.0;
+/// The popups' key space: a card is `id << 4`, its buttons the keys after.
+const POPUPS: u64 = 10;
 
 /// The bell: crossed out with do-not-disturb, with the unread count.
 pub fn notifications_module(model: &Model, look: &Look, k: u64) -> Node<Msg> {
@@ -145,20 +147,9 @@ pub fn card(
     b.radius = look.radius * 1.5;
     b.align = Align::Start;
     if n.urgency == Urgency::Critical {
-        // A thin danger-colored edge, around the card on the panel's
-        // color (cards can be see-through).
-        let radius = look.radius * 1.5;
-        let card = Node::Column(
-            Stack::new(vec![Node::button(b)], 0.0)
-                .background(look.panel, radius)
-                .align(Align::Start),
-        );
-        return Node::Column(
-            Stack::new(vec![card], 0.0)
-                .padding(1.5)
-                .background(look.danger, radius + 1.5)
-                .align(Align::Start),
-        );
+        // A thin danger-colored edge; only the edge, so a see-through
+        // card stays see-through.
+        b.border = Some(look.danger);
     }
     Node::button(b)
 }
@@ -179,7 +170,7 @@ pub fn popups_view(model: &Model, config: &Config, look: &Look, newest_first: bo
                 shell.notifications.width as f32,
                 shell.notifications.body_lines,
                 look.panel,
-                key(10, u64::from(note.n.id) << 4),
+                key(POPUPS, u64::from(note.n.id) << 4),
                 None,
                 now,
             )
@@ -189,6 +180,17 @@ pub fn popups_view(model: &Model, config: &Config, look: &Look, newest_first: bo
         cards.reverse();
     }
     Node::Column(Stack::new(cards, 8.0).align(Align::Start))
+}
+
+/// Where the cards are in the laid out popups: what meowm blurs behind,
+/// leaving the gaps between them clear.
+pub fn card_rects(scene: &Scene<Msg>) -> Vec<Rect> {
+    scene
+        .regions
+        .iter()
+        .filter(|r| r.key >> 32 == POPUPS && r.key & 0xf == 0)
+        .map(|r| r.rect)
+        .collect()
 }
 
 /// The notification center.
@@ -347,6 +349,43 @@ mod tests {
             panic!("a column");
         };
         assert_eq!(s.children.len(), 2);
+    }
+
+    /// Every character is 8 pixels wide, lines 16 high.
+    struct Mono;
+
+    impl meowm_ui::Fonts for Mono {
+        fn width(&mut self, text: &str, _: meowm_ui::TextStyle) -> f32 {
+            8.0 * text.chars().count() as f32
+        }
+        fn line_height(&mut self, _: meowm_ui::TextStyle) -> f32 {
+            16.0
+        }
+        fn ellipsize(&mut self, text: &str, _: meowm_ui::TextStyle, _: f32) -> String {
+            text.into()
+        }
+    }
+
+    #[test]
+    fn blur_goes_behind_each_card_not_the_gaps() {
+        let config = Config::default();
+        let look = Look::new(&config);
+        let mut critical = note(2, &[]);
+        critical.n.urgency = Urgency::Critical;
+        let model = Model {
+            notes: vec![note(3, &[("reply", "Reply")]), critical, note(1, &[])],
+            ..Model::default()
+        };
+        let view = popups_view(&model, &config, &look, true);
+        let width = config.shell.notifications.width as f32;
+        let scene = meowm_ui::layout_panel(&mut Mono, &view, width, 4000.0, 1.0, None);
+        let rects = card_rects(&scene);
+        assert_eq!(rects.len(), 3, "one per card, not their buttons");
+        for pair in rects.windows(2) {
+            let gap = pair[1].y - (pair[0].y + pair[0].h);
+            assert!((gap - 8.0).abs() < 0.5, "the 8 px gap stays clear: {gap}");
+        }
+        assert!(rects.iter().all(|r| (r.w - width).abs() < 0.5));
     }
 
     #[test]

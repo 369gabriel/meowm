@@ -327,6 +327,7 @@ impl Meow {
         let cursor = CursorManager::new(&config.cursor);
         let layout = Layout::new(Options::from_config(&config));
         let auth = crate::auth::Auth::new(&loop_handle);
+        crate::background_effect::init(&dh);
 
         Ok(Self {
             compositor_state: CompositorState::new::<State>(&dh),

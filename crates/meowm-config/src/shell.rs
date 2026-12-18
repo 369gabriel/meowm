@@ -21,6 +21,7 @@ pub struct Shell {
     pub icon_theme: String,
     pub theme: Theme,
     pub bar: Bar,
+    pub panels: Panels,
     pub workspaces: Workspaces,
     pub title: Title,
     pub clock: Clock,
@@ -105,6 +106,7 @@ impl Default for Shell {
             icon_theme: String::new(),
             theme: Theme::default(),
             bar: Bar::default(),
+            panels: Panels::default(),
             workspaces: Workspaces::default(),
             title: Title::default(),
             clock: Clock::default(),
@@ -222,6 +224,9 @@ pub struct Bar {
     /// Space at the bar's ends and between modules, in logical pixels.
     pub padding: u32,
     pub spacing: u32,
+    /// The blurred wallpaper behind it (`[decoration.blur]` sets the
+    /// strength), seen through a translucent `theme.background`.
+    pub blur: bool,
 }
 
 impl Default for Bar {
@@ -244,8 +249,19 @@ impl Default for Bar {
             ],
             padding: 6,
             spacing: 12,
+            blur: false,
         }
     }
+}
+
+/// `[shell.panels]`: the popups under the bar's buttons (audio, network,
+/// battery, the power menu...).
+#[derive(Debug, Clone, PartialEq, Deserialize, Default)]
+#[serde(default, deny_unknown_fields)]
+pub struct Panels {
+    /// The blurred wallpaper behind them (`[decoration.blur]` sets the
+    /// strength), seen through a translucent `theme.panel`.
+    pub blur: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize, Default)]
@@ -449,6 +465,9 @@ pub struct Notifications {
     pub body_lines: usize,
     /// Start with do-not-disturb on: only critical notifications pop up.
     pub do_not_disturb: bool,
+    /// The blurred wallpaper behind each popup (`[decoration.blur]` sets
+    /// the strength), seen through a translucent `theme.panel`.
+    pub blur: bool,
 }
 
 impl Default for Notifications {
@@ -465,6 +484,7 @@ impl Default for Notifications {
             history: 50,
             body_lines: 4,
             do_not_disturb: false,
+            blur: false,
         }
     }
 }
@@ -482,6 +502,9 @@ pub struct Launcher {
     /// Runs apps that want a terminal: the app's command line is added at
     /// the end. Empty: `general.terminal` with `-e`.
     pub terminal: Vec<String>,
+    /// The blurred wallpaper behind it (`[decoration.blur]` sets the
+    /// strength), seen through a translucent `theme.panel`.
+    pub blur: bool,
 }
 
 impl Default for Launcher {
@@ -491,6 +514,7 @@ impl Default for Launcher {
             rows: 8,
             frecency: true,
             terminal: Vec::new(),
+            blur: false,
         }
     }
 }

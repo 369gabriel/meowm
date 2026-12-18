@@ -86,8 +86,13 @@ pub struct ResolvedLayerRules {
     pub corner_radius: u16,
 }
 
-pub fn resolve_layer_rules(rules: &[LayerRule], namespace: &str) -> ResolvedLayerRules {
-    let mut out = ResolvedLayerRules::default();
+/// `base` laid under every rule matching `namespace`. Later rules win.
+pub fn resolve_layer_rules(
+    base: ResolvedLayerRules,
+    rules: &[LayerRule],
+    namespace: &str,
+) -> ResolvedLayerRules {
+    let mut out = base;
     for rule in rules
         .iter()
         .filter(|r| r.namespace.as_ref().is_none_or(|p| p.is_match(namespace)))

@@ -24,7 +24,7 @@ impl State {
                 return;
             }
             Action::SpawnTerminal => {
-                match split_command_line(&self.meow.config.general.terminal) {
+                match split_command_line(&self.meow.config.general.terminal_command()) {
                     Ok(argv) if !argv.is_empty() => spawn(argv, &self.meow),
                     _ => warn!("general.terminal is not a valid command line"),
                 }

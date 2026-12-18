@@ -402,6 +402,10 @@ sensitivity = 1.0        # how far they move per finger distance
 #                                   # (logind still suspends on its own when
 #                                   # no other monitor is connected)
 # focus_at_startup = "DP-2"
+# overlay_planes = false            # true: the display hardware may show
+#                                   # windows itself instead of meowm drawing
+#                                   # them (less work, but games flicker on
+#                                   # some GPUs, AMD especially)
 #
 # [[output]]
 # name = "LG Electronics LG ULTRAGEAR 606AZFM93011"

@@ -1327,6 +1327,7 @@ fn enable(
             c.node,
             &mut b.gpus,
             compositor.surface(),
+            meow.config.outputs.overlay_planes,
         )
     });
 
@@ -1416,6 +1417,7 @@ fn surface_feedback(
     scanout_node: DrmNode,
     gpus: &mut GpuManager<GbmGles>,
     surface: &DrmSurface,
+    overlay_planes: bool,
 ) -> Option<SurfaceFeedback> {
     let primary_formats = gpus.single_renderer(&primary_gpu).ok()?.dmabuf_formats();
     let render_formats = match render_node {
@@ -1429,13 +1431,17 @@ fn surface_feedback(
         .collect();
     // Only offer scanout formats the GPU can also draw, so there is always
     // a fallback when a buffer can't be shown directly.
-    let planes = surface.planes().clone();
+    let overlays = if overlay_planes {
+        surface.planes().overlay.clone()
+    } else {
+        Vec::new()
+    };
     let scanout_formats: FormatSet = surface
         .plane_info()
         .formats
         .iter()
         .copied()
-        .chain(planes.overlay.into_iter().flat_map(|p| p.formats))
+        .chain(overlays.into_iter().flat_map(|p| p.formats))
         .collect::<FormatSet>()
         .intersection(&all_render_formats)
         .copied()
@@ -1542,6 +1548,15 @@ fn render(state: &mut State, output: &Output) {
             }
         };
 
+        // Overlay planes make games flicker on some GPUs (AMD's cursor is
+        // drawn with the plane under it, and frames the driver rejects fall
+        // back to drawing, so the picture keeps switching between the two).
+        // A fullscreen window can still go straight to the primary plane.
+        let flags = if meow.config.outputs.overlay_planes {
+            FrameFlags::DEFAULT
+        } else {
+            FrameFlags::DEFAULT & !FrameFlags::ALLOW_OVERLAY_PLANE_SCANOUT
+        };
         let started = Instant::now();
         let mirror = surface.mirror.is_some();
         let result = if let Some(source) = &surface.mirror {
@@ -1552,12 +1567,7 @@ fn render(state: &mut State, output: &Output) {
             };
             surface
                 .drm_output
-                .render_frame(
-                    &mut renderer,
-                    &elements,
-                    [0.0, 0.0, 0.0, 1.0],
-                    FrameFlags::DEFAULT,
-                )
+                .render_frame(&mut renderer, &elements, [0.0, 0.0, 0.0, 1.0], flags)
                 .map(|r| (r.states, r.is_empty))
         } else {
             let elements = meow.render_elements(&mut renderer, output, true);
@@ -1567,7 +1577,7 @@ fn render(state: &mut State, output: &Output) {
                 .premultiplied();
             surface
                 .drm_output
-                .render_frame(&mut renderer, &elements, clear, FrameFlags::DEFAULT)
+                .render_frame(&mut renderer, &elements, clear, flags)
                 .map(|r| (r.states, r.is_empty))
         };
         surface.stats.render_max = surface.stats.render_max.max(started.elapsed());

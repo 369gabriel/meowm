@@ -20,6 +20,10 @@ pub struct Outputs {
     pub lid_close: LidClose,
     /// The monitor focused at startup. Unset: the first one.
     pub focus_at_startup: Option<String>,
+    /// Let the display hardware show windows on overlay planes instead of
+    /// drawing them. Off by default: on some GPUs (AMD especially) games
+    /// flicker with it.
+    pub overlay_planes: bool,
 }
 
 impl Default for Outputs {
@@ -28,6 +32,7 @@ impl Default for Outputs {
             auto_arrange: Side::Right,
             lid_close: LidClose::DisableInternal,
             focus_at_startup: None,
+            overlay_planes: false,
         }
     }
 }

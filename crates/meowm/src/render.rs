@@ -295,12 +295,11 @@ impl Meow {
         // jumping from one monitor to the next.
         if cards.is_none() {
             let here = mon.geometry.to_f64();
-            let dragged = self.drag.as_ref().map(|d| &d.window);
             for other in self.layout.monitors().iter().filter(|m| m.name != mon.name) {
                 for tile in other.active_workspace().visible() {
-                    let geo = self.animated_geometry(tile, now);
-                    let moving = dragged == Some(&tile.window) || geo != tile.geometry.to_f64();
-                    if moving && geo.overlaps(here) {
+                    if self.drawn_on_other_monitors(tile, now)
+                        && self.animated_geometry(tile, now).overlaps(here)
+                    {
                         self.tile_elements(
                             renderer,
                             tile,

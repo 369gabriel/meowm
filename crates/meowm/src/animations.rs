@@ -31,6 +31,14 @@ pub struct WindowAnims {
     focus: Anim,
     /// 0 = normal, 1 = lifted (smaller and see-through) while dragged.
     lift: Anim,
+    /// The monitor its tile is on.
+    monitor: String,
+    /// It is moving from one monitor to another (sent there, or dropped
+    /// after a drag), so it is drawn over other monitors too until it
+    /// lands. A tile that moves within its monitor stays on it: the
+    /// scrolling layout's columns past the edge must not show on the
+    /// monitor next to it while they slide.
+    crossing: bool,
 }
 
 /// A window being dragged with the mouse.
@@ -45,13 +53,15 @@ pub struct Drag {
 }
 
 impl WindowAnims {
-    fn new(target: Rect, focused: bool) -> Self {
+    fn new(target: Rect, focused: bool, monitor: &str) -> Self {
         Self {
             rect: rect_values(target).map(Anim::fixed),
             open: None,
             opened: false,
             focus: Anim::fixed(if focused { 1.0 } else { 0.0 }),
             lift: Anim::fixed(0.0),
+            monitor: monitor.to_owned(),
+            crossing: false,
         }
     }
 
@@ -136,8 +146,16 @@ impl Meow {
                     let shown = visible.iter().any(|t| t.window == tile.window);
                     let is_focused = focused.as_ref() == Some(&tile.window);
                     let mut slot = slot(&tile.window).borrow_mut();
-                    let anims =
-                        slot.get_or_insert_with(|| WindowAnims::new(tile.geometry, is_focused));
+                    let anims = slot.get_or_insert_with(|| {
+                        WindowAnims::new(tile.geometry, is_focused, &mon.name)
+                    });
+                    if anims.monitor != mon.name {
+                        anims.monitor.clone_from(&mon.name);
+                        anims.crossing = true;
+                    } else if anims.rect.iter().all(|a| a.is_done(now)) {
+                        // Landed: what moves it next stays on this monitor.
+                        anims.crossing = false;
+                    }
                     let target = rect_values(tile.geometry);
                     if shown && !*snap_layout {
                         for (a, to) in anims.rect.iter_mut().zip(target) {
@@ -183,6 +201,19 @@ impl Meow {
             rect.loc = drag.pointer - Point::from((fx * rect.size.w, fy * rect.size.h));
         }
         rect
+    }
+
+    /// Whether `tile` is drawn over monitors other than its own, where it
+    /// overlaps them: while dragged, or while it slides from one monitor
+    /// to another. A floating window moving across an edge shows on both
+    /// sides. A tiled one moving within its monitor never leaves it.
+    pub fn drawn_on_other_monitors(&self, tile: &Tile<Window>, now: Duration) -> bool {
+        if self.drag.as_ref().is_some_and(|d| d.window == tile.window) {
+            return true;
+        }
+        slot(&tile.window).borrow().as_ref().is_some_and(|a| {
+            (a.crossing || tile.floating) && a.rect.iter().any(|r| !r.is_done(now))
+        })
     }
 
     /// `window` starts being dragged, the pointer at `pointer`. `follow`:
@@ -240,6 +271,8 @@ impl Meow {
         let target = rect_values(tile.geometry);
         let cfg = &self.config.animations.window_movement;
         if let Some(anims) = slot(&tile.window).borrow_mut().as_mut() {
+            // Let go over another monitor, it flies back across.
+            anims.crossing = true;
             for ((a, from), to) in anims.rect.iter_mut().zip(let_go).zip(target).take(2) {
                 *a = Anim::fixed(from).retarget(to, now, cfg, timing, PIXEL);
             }
@@ -353,10 +386,7 @@ impl Meow {
             .filter(|m| m.name != name)
             .flat_map(|m| m.active_workspace().visible())
             .any(|t| {
-                slot(&t.window)
-                    .borrow()
-                    .as_ref()
-                    .is_some_and(|a| a.is_animating(now))
+                self.drawn_on_other_monitors(t, now)
                     && self.animated_geometry(t, now).overlaps(here)
             });
         if crossing {

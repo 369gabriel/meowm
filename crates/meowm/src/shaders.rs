@@ -92,6 +92,7 @@ fn compile(renderer: &mut GlesRenderer) -> Result<Shaders, GlesError> {
             UniformName::new("geo_map", UniformType::_4f),
             UniformName::new("geo_size", UniformType::_2f),
             UniformName::new("radius", UniformType::_1f),
+            UniformName::new("cover", UniformType::_1f),
         ],
     )?;
     let border = renderer.compile_custom_pixel_shader(
@@ -144,6 +145,11 @@ uniform float tint;
 uniform vec4 geo_map;
 uniform vec2 geo_size;
 uniform float radius;
+// How opaque what the surface draws over this is, at its edges (0 for
+// windows: unknown). The blur behind a translucent shell surface fades
+// out faster there, so stacked smoothed edges show no more wallpaper than
+// its inside does.
+uniform float cover;
 ",
     r"
 float rounded_box(vec2 p, vec2 half_size, float r) {
@@ -159,7 +165,13 @@ void main() {
 #endif
     vec2 p = v_coords * geo_map.xy + geo_map.zw;
     float d = rounded_box(p - geo_size * 0.5, geo_size * 0.5, radius);
-    color = color * alpha * clamp(0.5 - d, 0.0, 1.0);
+    float c = clamp(0.5 - d, 0.0, 1.0);
+    // Under something drawn c-covered and cover-opaque, blur at c would
+    // show c*(1 - cover*c) of the wallpaper, not c*(1 - cover): this fixes c.
+    if (c < 1.0) {
+        c = c * (1.0 - cover) / max(1.0 - c * cover, 1e-4);
+    }
+    color = color * alpha * c;
 #if defined(DEBUG_FLAGS)
     if (tint == 1.0)
         color = vec4(0.0, 0.2, 0.0, 0.2) + color * 0.8;
@@ -418,7 +430,14 @@ where
             // the frame. Rare enough to just leave square.
             return self.inner.draw(frame, src, dst, damage, opaque_regions);
         }
-        let uniforms = rounded_uniforms(texture.size(), src, self.surface, self.frame, self.radius);
+        let uniforms = rounded_uniforms(
+            texture.size(),
+            src,
+            self.surface,
+            self.frame,
+            self.radius,
+            0.0,
+        );
         R::gles_frame(frame).override_default_tex_program(self.program.clone(), uniforms);
         let result = self.inner.draw(frame, src, dst, damage, opaque_regions);
         R::gles_frame(frame).clear_tex_program_override();
@@ -439,6 +458,7 @@ fn rounded_uniforms(
     surface: Rectangle<i32, Physical>,
     frame: Rectangle<i32, Physical>,
     radius: f32,
+    cover: f32,
 ) -> Vec<Uniform<'static>> {
     // Texture coordinates → pixels in the frame. A texture coordinate v
     // is (src.loc + t · src.size) / tex_size for t across the surface,
@@ -452,6 +472,7 @@ fn rounded_uniforms(
         Uniform::new("geo_map", [ax as f32, ay as f32, bx as f32, by as f32]),
         Uniform::new("geo_size", [f.size.w as f32, f.size.h as f32]),
         Uniform::new("radius", radius),
+        Uniform::new("cover", cover),
     ]
 }
 
@@ -464,13 +485,17 @@ pub struct BlurElement<R: Renderer> {
     tex: Size<i32, Buffer>,
     frame: Rectangle<i32, Physical>,
     radius: f32,
+    /// How opaque what is drawn over it is, at the edges; see the shader.
+    cover: f32,
     /// The window's own: elements from one buffer would share its id.
     id: Id,
 }
 
 impl<R: Renderer> BlurElement<R> {
     /// `area`: what to cover, output-local physical pixels. `backdrop`
-    /// covers the whole `output_size` (physical).
+    /// covers the whole `output_size` (physical). `cover`: how opaque the
+    /// surface's own background is (0 when unknown), so its rounded edge
+    /// shows no more wallpaper than its inside.
     #[allow(clippy::too_many_arguments)]
     pub fn new(
         renderer: &mut R,
@@ -480,6 +505,7 @@ impl<R: Renderer> BlurElement<R> {
         scale: Scale<f64>,
         program: GlesTexProgram,
         radius: f32,
+        cover: f32,
         alpha: f32,
         id: Id,
     ) -> Option<Self>
@@ -511,6 +537,7 @@ impl<R: Renderer> BlurElement<R> {
             tex: backdrop.size,
             frame: area,
             radius,
+            cover,
             id,
         })
     }
@@ -568,7 +595,14 @@ where
     ) -> Result<(), <R as RendererSuper>::Error> {
         // In the element's own (unscaled) space, like the frame: a zoom
         // around it scales both alike.
-        let uniforms = rounded_uniforms(self.tex, src, self.frame, self.frame, self.radius);
+        let uniforms = rounded_uniforms(
+            self.tex,
+            src,
+            self.frame,
+            self.frame,
+            self.radius,
+            self.cover,
+        );
         R::gles_frame(frame).override_default_tex_program(self.program.clone(), uniforms);
         let result = self.inner.draw(frame, src, dst, damage, opaque_regions);
         R::gles_frame(frame).clear_tex_program_override();

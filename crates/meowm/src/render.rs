@@ -55,7 +55,24 @@ pub struct BlurCtx {
 struct BlurState {
     /// One per blurred rectangle (a surface's blur region may have several).
     ids: RefCell<Vec<Id>>,
-    rule: Cell<Option<(u64, bool, f32)>>,
+    rule: Cell<Option<(u64, bool, BlurLook)>>,
+}
+
+/// How a layer surface's blur looks: its corner radius (logical) and how
+/// opaque the surface's own background is (0-1, 0 when unknown).
+#[derive(Debug, Clone, Copy, Default)]
+struct BlurLook {
+    radius: f32,
+    cover: f32,
+}
+
+impl BlurLook {
+    fn of(rules: meowm_config::ResolvedLayerRules) -> Self {
+        Self {
+            radius: f32::from(rules.corner_radius),
+            cover: f32::from(rules.background_alpha) / 255.0,
+        }
+    }
 }
 
 impl BlurState {
@@ -191,7 +208,7 @@ fn layer_elements<R>(
         let popup_blur = blur.and_then(|(ctx, config)| {
             config
                 .layer_popup_blur(surface.namespace())
-                .map(|r| (ctx, f32::from(r)))
+                .map(|r| (ctx, BlurLook::of(r)))
         });
         for (popup, offset) in PopupManager::popups_for_surface(wl) {
             let popup_geo = popup.geometry();
@@ -208,7 +225,7 @@ fn layer_elements<R>(
                 1.0,
                 Kind::Unspecified,
             ));
-            if let Some((ctx, radius)) = popup_blur {
+            if let Some((ctx, look)) = popup_blur {
                 let ids = |i| {
                     with_states(popup.wl_surface(), |s| {
                         s.data_map.insert_if_missing(BlurState::default);
@@ -223,7 +240,7 @@ fn layer_elements<R>(
                     origin,
                     popup_geo,
                     scale,
-                    radius,
+                    look,
                     ids,
                     out,
                 );
@@ -238,7 +255,7 @@ fn layer_elements<R>(
             Kind::Unspecified,
         ));
         if let Some((ctx, config)) = blur
-            && let Some(radius) = layer_blur(surface, ctx.generation, config)
+            && let Some(look) = layer_blur(surface, ctx.generation, config)
         {
             let state = surface.user_data().get_or_insert(BlurState::default);
             push_blur(
@@ -248,7 +265,7 @@ fn layer_elements<R>(
                 loc,
                 Rectangle::from_size(geo.size),
                 scale,
-                radius,
+                look,
                 |i| state.id_at(i),
                 out,
             );
@@ -268,7 +285,7 @@ fn push_blur<R>(
     origin: Point<i32, Physical>,
     bounds: Rectangle<i32, Logical>,
     scale: Scale<f64>,
-    radius: f32,
+    look: BlurLook,
     id: impl Fn(usize) -> Id,
     out: &mut Vec<MeowElement<R>>,
 ) where
@@ -287,7 +304,8 @@ fn push_blur<R>(
             area,
             scale,
             ctx.program.clone(),
-            radius * scale.x as f32,
+            look.radius * scale.x as f32,
+            look.cover,
             1.0,
             id(i),
         ) {
@@ -296,22 +314,22 @@ fn push_blur<R>(
     }
 }
 
-/// The corner radius to blur behind `surface` with, if its rules blur it.
+/// How to blur behind `surface`, if its rules blur it.
 fn layer_blur(
     surface: &LayerSurface,
     generation: u64,
     config: &meowm_config::Config,
-) -> Option<f32> {
+) -> Option<BlurLook> {
     let state = surface.user_data().get_or_insert(BlurState::default);
-    if let Some((g, blur, radius)) = state.rule.get()
+    if let Some((g, blur, look)) = state.rule.get()
         && g == generation
     {
-        return blur.then_some(radius);
+        return blur.then_some(look);
     }
     let rules = config.layer_rules_for(surface.namespace());
-    let radius = f32::from(rules.corner_radius);
-    state.rule.set(Some((generation, rules.blur, radius)));
-    rules.blur.then_some(radius)
+    let look = BlurLook::of(rules);
+    state.rule.set(Some((generation, rules.blur, look)));
+    rules.blur.then_some(look)
 }
 
 /// The four border sides of a window, kept across frames.
@@ -750,6 +768,8 @@ impl Meow {
                 scale,
                 ctx.program.clone(),
                 (f64::from(radius) * scale.x) as f32,
+                // A window's own opacity is unknown.
+                0.0,
                 alpha,
                 state.id(),
             ) {
@@ -803,7 +823,9 @@ impl Meow {
             .rules_for(app_id.as_deref(), title.as_deref())
             .blur
             .unwrap_or(self.config.decoration.blur.enable);
-        state.rule.set(Some((generation, blur, 0.0)));
+        state
+            .rule
+            .set(Some((generation, blur, BlurLook::default())));
         blur
     }
 

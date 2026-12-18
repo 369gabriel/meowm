@@ -763,32 +763,39 @@ impl Config {
     /// Rules matching a layer surface, combined: meowm-shell's own surfaces
     /// start from their `[shell]` settings, `[[layer_rule]]`s go over that.
     pub fn layer_rules_for(&self, namespace: &str) -> ResolvedLayerRules {
+        let theme = &self.shell.theme;
         let base = match namespace {
             "meowm-bar" => ResolvedLayerRules {
                 blur: self.shell.bar.blur,
                 corner_radius: 0,
+                background_alpha: theme.background.a,
             },
             "meowm-launcher" => ResolvedLayerRules {
                 blur: self.shell.launcher.blur,
-                corner_radius: self.shell.theme.panel_radius.round() as u16,
+                corner_radius: theme.panel_radius.round() as u16,
+                background_alpha: theme.panel.a,
             },
             // The shell gives each card's area (ext-background-effect);
             // cards are rounded like this.
             "meowm-notifications" => ResolvedLayerRules {
                 blur: self.shell.notifications.blur,
-                corner_radius: (self.shell.theme.radius * 1.5).round() as u16,
+                corner_radius: (theme.radius * 1.5).round() as u16,
+                background_alpha: theme.panel.a,
             },
             _ => ResolvedLayerRules::default(),
         };
         resolve_layer_rules(base, &self.layer_rules, namespace)
     }
 
-    /// The corner radius to blur behind the popups of a layer surface with
-    /// `namespace` with, if they're blurred: meowm-shell's panels hang from
-    /// its bar.
-    pub fn layer_popup_blur(&self, namespace: &str) -> Option<u16> {
-        (namespace == "meowm-bar" && self.shell.panels.blur)
-            .then(|| self.shell.theme.panel_radius.round() as u16)
+    /// How to blur behind the popups of a layer surface with `namespace`,
+    /// if they're blurred: meowm-shell's panels hang from its bar.
+    pub fn layer_popup_blur(&self, namespace: &str) -> Option<ResolvedLayerRules> {
+        let theme = &self.shell.theme;
+        (namespace == "meowm-bar" && self.shell.panels.blur).then(|| ResolvedLayerRules {
+            blur: true,
+            corner_radius: theme.panel_radius.round() as u16,
+            background_alpha: theme.panel.a,
+        })
     }
 
     /// Whether anything may be blurred, so the blurred wallpaper is needed.
@@ -978,7 +985,9 @@ mod tests {
         let c = Config::parse("[shell.panels]\nblur = true\n[shell.notifications]\nblur = true\n")
             .unwrap();
         assert!(c.blur_in_use());
-        assert_eq!(c.layer_popup_blur("meowm-bar"), Some(12));
+        let panels = c.layer_popup_blur("meowm-bar").unwrap();
+        assert_eq!(panels.corner_radius, 12);
+        assert_eq!(panels.background_alpha, 0xf5, "the theme's panel color");
         assert_eq!(c.layer_popup_blur("waybar"), None);
         let notes = c.layer_rules_for("meowm-notifications");
         assert!(notes.blur);

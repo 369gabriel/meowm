@@ -84,6 +84,10 @@ pub struct LayerRule {
 pub struct ResolvedLayerRules {
     pub blur: bool,
     pub corner_radius: u16,
+    /// How opaque the surface's own background is, when known
+    /// (meowm-shell's, from its theme), so the blur's smoothed edge can
+    /// fade to match it instead of showing past it. 0: unknown.
+    pub background_alpha: u8,
 }
 
 /// `base` laid under every rule matching `namespace`. Later rules win.

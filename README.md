@@ -1,303 +1,204 @@
-<div align="center">
-
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/meowm-cream.png">
-  <img src="docs/assets/meowm-ink.png" width="132" alt="meowm">
+  <img src="docs/assets/meowm-ink.png" width="96" alt="meowm">
 </picture>
 
 # meowm
 
-**A fast, minimal, dynamic-tiling Wayland compositor, written in Rust.**
-
-Everything a desktop needs is built in: a bar, panels, notifications, an app
-launcher, a settings app, screenshots and media keys. Nothing else comes
-along.
-
-[![Rust](https://img.shields.io/badge/Rust-2024-1e1e2e?style=flat-square&logo=rust&logoColor=cdd6f4&labelColor=181825)](https://www.rust-lang.org)
-[![Wayland](https://img.shields.io/badge/Wayland-compositor-1e1e2e?style=flat-square&logo=wayland&logoColor=cdd6f4&labelColor=181825)](https://wayland.freedesktop.org)
-[![Smithay](https://img.shields.io/badge/built%20on-Smithay%200.7-1e1e2e?style=flat-square&labelColor=181825)](https://github.com/Smithay/smithay)
-[![NixOS](https://img.shields.io/badge/NixOS-flake-1e1e2e?style=flat-square&logo=nixos&logoColor=cdd6f4&labelColor=181825)](#install)
-[![License](https://img.shields.io/badge/license-GPL--3.0-1e1e2e?style=flat-square&labelColor=181825)](#license)
-
-[Rices](#rices) · [Features](#features) · [Install](#install) · [Configuration](#configuration) · [Keys](#default-keys) · [Troubleshooting](#troubleshooting)
-
-<br>
+meowm is a dynamic-tiling Wayland compositor. It has its own bar, panels,
+notifications, app launcher, settings app, screenshots and media keys, so you
+don't need to set up waybar, wofi, mako or swaybg next to it.
 
 <img src="docs/screenshots/cosmic.jpg" alt="meowm with the cosmic rice: Neovim, fastfetch and a bonsai over the Cosmic Cliffs" width="100%">
-
-</div>
-
-<br>
-
-## Why meowm
-
-- **Tiling that stays out of the way.** Master-stack, monocle, grid,
-  centered-master and a scrolling strip, per workspace. Any window can float.
-- **Built in, not bolted on.** The bar, Wi-Fi, Bluetooth, audio, battery,
-  power menu, tray, notifications, launcher and settings are part of meowm.
-  They talk to the daemons you already run (NetworkManager, BlueZ, PipeWire,
-  UPower, logind), so there is no waybar, wofi, mako or swaybg to set up.
-- **Fast.** Frames are drawn only when something changed, each monitor keeps
-  its own clock (a 180 Hz panel never waits for a 60 Hz one), and blur costs
-  almost nothing because it blurs the wallpaper once.
-- **Smooth.** Windows, workspaces and the focus ring move on springs that keep
-  their speed when interrupted. Touchpad swipes follow your fingers.
-- **One file.** A commented TOML config that reloads when you save it, and a
-  settings app that writes into it without touching your comments.
 
 ## Rices
 
 Each rice is a wallpaper, a theme for meowm and its bar, and matching
 terminal colors, in [`docs/rices`](docs/rices). The wallpapers are free to
-share, credited [there](docs/rices/README.md#wallpapers-and-credits).
+share and credited [there](docs/rices/README.md#wallpapers-and-credits).
 
 <table>
   <tr>
     <td width="50%">
       <img src="docs/screenshots/kanagawa.jpg" alt="kanagawa rice">
-      <p align="center"><b>kanagawa</b><br><sub>Hokusai's Great Wave · centered-master · bar at the bottom</sub></p>
+      <p align="center"><b>kanagawa</b><br><sub>Hokusai's Great Wave, centered-master, bar at the bottom</sub></p>
     </td>
     <td width="50%">
       <img src="docs/screenshots/komona.jpg" alt="komona rice">
-      <p align="center"><b>komona</b><br><sub>Pepper&amp;Carrot · Gruvbox · grid, with the battery panel open</sub></p>
+      <p align="center"><b>komona</b><br><sub>Pepper&amp;Carrot, Gruvbox, grid, battery panel open</sub></p>
     </td>
   </tr>
   <tr>
     <td width="50%">
       <img src="docs/screenshots/healer.jpg" alt="healer rice">
-      <p align="center"><b>healer</b><br><sub>Pepper&amp;Carrot · Nord · picking a wallpaper in Settings</sub></p>
+      <p align="center"><b>healer</b><br><sub>Pepper&amp;Carrot, Nord, picking a wallpaper in Settings</sub></p>
     </td>
     <td width="50%">
       <img src="docs/screenshots/rendezvous.jpg" alt="rendezvous rice">
-      <p align="center"><b>rendezvous</b><br><sub>Pepper&amp;Carrot · Rosé Pine Dawn · the scrolling layout</sub></p>
+      <p align="center"><b>rendezvous</b><br><sub>Pepper&amp;Carrot, Rosé Pine Dawn, scrolling layout</sub></p>
     </td>
   </tr>
   <tr>
     <td colspan="2">
       <img src="docs/screenshots/cosmic-overview.jpg" alt="the overview">
-      <p align="center"><b>The overview</b><br><sub>Mod+O or a 4-finger swipe up: every workspace at a glance, stacked vertically</sub></p>
+      <p align="center"><b>overview</b><br><sub>Mod+O or a 4-finger swipe up</sub></p>
     </td>
   </tr>
 </table>
 
 ## Features
 
-<details open>
-<summary><b>Windows and layouts</b></summary>
+### Windows and layouts
 
-- xdg-shell windows, popups and dialogs, with server-side borders
-- layouts per workspace: master-stack, monocle, grid, centered-master and
-  scrolling; or one for all workspaces on every monitor
-  (`layout.global = true`)
-- scrolling: each window is a column on a strip that can be wider than the
-  monitor, and the view slides to show the focused one. New windows open
-  next to the focused column; `column_width` (or `master_ratio`, or a
-  Mod+right drag) sets a column's width, and `center_focused` keeps the
-  focused one in the middle (`[layout.scrolling]`)
-- floating toggle, plus Mod+drag: tiled windows trade places (left) or move
-  the master split (right), floating ones move or resize; set
-  `drag_tiled = "float"` to float tiles when dragged instead. A window
-  dragged to another monitor is drawn on both while it crosses over
-- fullscreen
-- workspaces stacked vertically (or side by side: `[layout]
-  workspace_direction`), for switching and in the overview
-- dynamic workspaces: only the ones in use, plus one empty one after them,
-  can be reached and show in the bar; one emptied between used ones closes
-  and the ones after it move up (`[layout] dynamic_workspaces`, on by
-  default; `workspaces` is then the most there can be)
-- focus follows the mouse, across monitors too; when a binding focuses
-  another monitor the pointer jumps there (`general.focus_follows_mouse`,
-  `general.warp_pointer`)
-- keybindings, window rules and autostart
+- Layouts per workspace: master-stack, monocle, grid, centered-master and
+  scrolling. `layout.global = true` uses one layout everywhere.
+- Scrolling: each window is a column on a strip that can be wider than the
+  monitor, and the view slides to the focused one. New windows open next to
+  the focused column. Set a column's width with `column_width`,
+  `master_ratio` or a Mod+right drag, and keep the focused one centered with
+  `center_focused` (`[layout.scrolling]`).
+- Any window can float. Mod+left drag swaps tiled windows and moves floating
+  ones; Mod+right drag moves the master split or resizes. With
+  `drag_tiled = "float"`, dragging a tiled window floats it instead.
+- Fullscreen.
+- Workspaces are stacked vertically, or side by side with
+  `[layout] workspace_direction`.
+- Dynamic workspaces: the bar shows the ones in use plus one empty one after
+  them. Emptying one in the middle closes it and the rest move up. On by
+  default (`[layout] dynamic_workspaces`); `workspaces` is then the maximum.
+- Focus follows the mouse, across monitors too. When a binding focuses
+  another monitor, the pointer moves there (`general.focus_follows_mouse`,
+  `general.warp_pointer`).
+- Keybindings, window rules and autostart.
 
-</details>
+### Looks
 
-<details>
-<summary><b>Looks and feel</b></summary>
+- Animations for opening, closing, moving and resizing windows, switching
+  workspaces and the focus ring, each a spring or an easing curve
+  (`[animations]`). An animation interrupted midway keeps its speed.
+  `slowdown` scales them all.
+- Rounded corners (`decoration.corner_radius`) and shadows
+  (`[decoration.shadow]`).
+- Blur behind translucent windows and bars (`[decoration.blur]`). Turn it on
+  per window with `[[rule]] blur`, for meowm's own bar, panels, launcher and
+  notifications with `blur = true` in their sections, and for other bars and
+  launchers with `[[layer_rule]]`. What shows through is the blurred
+  wallpaper, not the windows behind.
+- Overview (Mod+O, or a 4-finger swipe up): each monitor zooms out to show
+  its workspaces. Click a window or a workspace to go there, scroll to move
+  between workspaces, Escape or Enter to go back (`[overview]`).
+- The cursor can hide after a while without moving (`[cursor] hide_after`).
 
-- animations for windows opening, closing, moving and resizing, workspace
-  switches and the focus ring. Each is a spring or an easing curve
-  (`[animations]`); springs keep their speed when the target changes
-  midway, and `slowdown` scales them all
-- rounded corners (`decoration.corner_radius`), borders that follow them,
-  and soft shadows (`[decoration.shadow]`)
-- blur behind translucent windows and bars (`[decoration.blur]`, per
-  window with `[[rule]] blur`, `blur = true` in `[shell.bar]`,
-  `[shell.panels]`, `[shell.launcher]` and `[shell.notifications]`, other
-  bars and launchers with `[[layer_rule]]`; those that say where they want
-  it, with ext-background-effect, get it only there). It
-  blurs the wallpaper, not the windows behind, so it costs almost nothing:
-  the blurred copy is made once, when the wallpaper loads
-- an overview (Mod+O, or a 4-finger swipe up): each monitor zooms out to
-  show its workspaces. Click a window to go to it or a workspace to switch
-  to it, scroll to move between workspaces, Escape or Enter to go back
-  (`[overview]`)
-- dragging a window lifts it: it shrinks a little and turns slightly
-  see-through, and settles back when dropped (`animations.window_drag`)
-- the cursor can hide itself after a while without moving
-  (`[cursor] hide_after`)
+### Touchpad, mouse and gestures
 
-</details>
+- Every libinput setting, per device type and per device. Touchpads tap to
+  click and scroll naturally unless set otherwise (`[input.touchpad]`).
+- A 3-finger swipe moves between workspaces and follows the fingers. A quick
+  flick switches, a slow partial drag snaps back
+  (`[gestures.workspace_swipe]`).
+- Bind touchpad swipes, pinches and holds, the mouse wheel and mouse buttons
+  in `[binds]` like keys: `Mod+WheelScrollDown`, `Mod+MouseMiddle`,
+  `swipe:4:up`, `pinch:3:in`, `hold:4`. Gestures that aren't bound still
+  reach apps, so pinch-zoom in browsers keeps working.
 
-<details>
-<summary><b>Touchpad, mouse and gestures</b></summary>
+### Monitors
 
-- every libinput setting, per device type and per device, re-applied when
-  the config is saved. Touchpads tap to click and scroll naturally unless
-  set otherwise (`[input.touchpad]`)
-- a 3-finger swipe moves between workspaces, following the fingers; a quick
-  flick switches, a slow partial drag snaps back, and the ends stretch like
-  a rubber band (`[gestures.workspace_swipe]`)
-- bindings for touchpad swipes, pinches and holds, the mouse wheel and
-  mouse buttons, in `[binds]` like keys (`Mod+WheelScrollDown`,
-  `Mod+MouseMiddle`, `swipe:4:up`, `pinch:3:in`, `hold:4`). Gestures nothing
-  is bound to still reach apps, so pinch-zoom in browsers keeps working
+- Mode, position, scale (guessed from pixel density when unset), rotation,
+  variable refresh rate, and a wallpaper, background and layout per monitor.
+- Profiles chosen by which monitors are connected. Monitors without a
+  position are arranged automatically.
+- Hotplug: windows on an unplugged monitor move to another one and go back
+  when it returns, even on a different port.
+- Closing the laptop lid turns its panel off when another monitor is on.
+- Mirroring: `mirror = "eDP-1"` in an `[[output]]`, or
+  `meowm msg output HDMI-A-1 mirror eDP-1` at run time (`mirror off` stops).
+- Modes a monitor doesn't list: `custom_mode = true` with
+  `mode = "2560x1440@75"`, or exact timings with `modeline`.
+- Change monitors at run time with `meowm msg output`, wlr-randr, wdisplays
+  or kanshi. `meowm msg output dump` prints the current setup as config.
 
-</details>
+### Bar, panels, notifications and launcher
 
-<details>
-<summary><b>Monitors</b></summary>
+These are drawn by `meowm-shell` and configured in `[shell]` of the same
+file.
 
-- monitors through DRM/KMS: mode, position, scale (guessed from pixel
-  density when unset), rotation, variable refresh rate, per-monitor
-  wallpaper, background and layout
-- profiles chosen by which monitors are connected, and auto-arrange for
-  monitors without a position
-- hotplug: windows on an unplugged monitor move over, and go back when it
-  returns, even on another port; pinned workspaces follow their monitor
-- closing the laptop lid turns its panel off when another monitor is on
-- mirroring: `mirror = "eDP-1"` in a monitor's `[[output]]` shows that
-  monitor's picture, scaled to fit; or at run time,
-  `meowm msg output HDMI-A-1 mirror eDP-1` (`mirror off` stops)
-- modes a monitor doesn't list: `custom_mode = true` with
-  `mode = "2560x1440@75"` (standard CVT timings), or exact timings with
-  `modeline`
-- changes at run time with `meowm msg output`, wlr-randr, wdisplays or
-  kanshi; `meowm msg output dump` prints the current layout as config
-- VT switching with Ctrl+Alt+F1…F12
+- **Bar** on every monitor, or the ones listed: workspaces, layout, focused
+  window title, clock, tray and status icons. Modules go left, center or
+  right (`[shell.bar]`). Colors in `[shell.theme]`, font and size in
+  `[shell]`.
+- **Battery panel**: level, time left, power mode (see
+  [Power modes](#power-modes)), and a conservation switch on laptops that
+  can stop charging early, with UPower 1.90 or later (`[shell.battery]`).
+- **Power panel**: lock, log out, suspend, hibernate, reboot, power off. It
+  asks before ending the session (`[shell.power]`).
+- **Audio panel**: output and input volume, default devices, and each app's
+  volume. Scroll on the icon to change the volume, right click to mute
+  (`[shell.audio]`).
+- **Network panel**: Wi-Fi on and off, networks to join with the password
+  asked in the panel, wired status (`[shell.network]`).
+- **Bluetooth panel**: on and off, devices to pair and connect with their
+  battery level. Right click a device to disconnect, trust or forget it
+  (`[shell.bluetooth]`).
+- **Tray** for app icons such as Discord, Steam or nm-applet. Right click
+  for the app's menu (`[shell.tray]`).
+- **Notifications**: popups in a corner of the focused monitor, with their
+  actions as buttons. The bell opens the notification center; right click it
+  for do-not-disturb (`[shell.notifications]`). Config errors show up here
+  until fixed. Turn it off to keep using mako or dunst.
+- **Launcher** (Mod+R): fuzzy search over installed apps by name,
+  description, keywords or command. Apps you open often come first
+  (`[shell.launcher]`).
+- **Settings** (Mod+S, or `meowm-settings`): sound, power, network,
+  Bluetooth, wallpaper, default apps, keyboard, touchpad, mouse, workspaces
+  and windows. Changes are written into `meowm.toml`, keeping its comments,
+  and apply at once.
 
-</details>
+The bar and panels work with screen readers (Orca). If `meowm-shell`
+crashes, your windows stay and meowm restarts it. Set `enable = false` to
+use waybar or another layer-shell bar instead.
 
-<details>
-<summary><b>The shell: bar, panels, notifications, launcher</b></summary>
+### Built in
 
-`meowm-shell` draws the bar and everything that opens from it, sharp at any
-monitor scale. It is configured in `[shell]` of the same file.
+- Volume, mute, mic mute, media and brightness keys, with a popup showing
+  the level (`[osd]`). Brightness goes through logind, so no root or
+  brightnessctl.
+- Wallpaper (`[wallpaper]`, or per monitor in `[[output]]`): fill, fit,
+  stretch, center or tile.
+- Screenshots of an area, a window, a monitor or all monitors, saved to
+  `~/Pictures/Screenshots` and/or copied (`[screenshot]`). Picking an area
+  freezes the screen: drag a rectangle, click a window or monitor, or press
+  A for all, then C to copy, S to save or Enter for both.
+- Idle (`[idle]`, off by default): dim, lock, turn monitors off, suspend.
+  Video playback holds it off. Optionally lock before sleep.
+- Lock screen (the `lock` action, `idle.lock`, `idle.lock_before_sleep`).
+  Passwords are checked through PAM with the `meowm` service, or `login`
+  when `/etc/pam.d/meowm` doesn't exist. The NixOS module adds
+  `security.pam.services.meowm`. External lockers such as swaylock aren't
+  supported.
+- X11 apps through xwayland-satellite, started when the first one opens
+  (`[xwayland]`).
 
-- **bar** on every monitor (or the ones listed): workspaces (click to switch,
-  scroll to step), the layout (click or scroll to change it), the focused
-  window's title, a clock, the tray and the status icons. Modules go left,
-  center or right (`[shell.bar]`); colors in `[shell.theme]`, font and size
-  in `[shell]`
-- **panels**, opened from their icons; clicking anywhere else or Escape
-  closes them:
-  - battery: level, time left, the power mode (power-profiles-daemon's
-    profiles, or auto-cpufreq's: see [Power modes](#power-modes)), and a
-    conservation mode switch on laptops whose battery can stop charging
-    early (UPower 1.90 or later) (`[shell.battery]`)
-  - power: lock, log out, suspend, hibernate, reboot, power off, asking
-    first for the ones that end the session (`[shell.power]`)
-  - audio: output and input volume and mute, the default devices, and the
-    volume of each app; scroll on the icon to change the volume, right
-    click to mute (`[shell.audio]`)
-  - network: Wi-Fi on and off, networks to join (asking for the password in
-    the panel), wired status; NetworkManager's password requests show up
-    here too (`[shell.network]`)
-  - Bluetooth: on and off, devices to connect and pair (codes are confirmed
-    in the panel), with their battery level; right click a device to
-    connect or disconnect, trust or forget it (`[shell.bluetooth]`)
-- **tray** for apps' icons (StatusNotifierItem: Discord, Steam, Telegram,
-  nm-applet): click one, right click for its menu, scroll on it
-  (`[shell.tray]`)
-- **notifications**: the shell is the notification daemon. Popups show in a
-  corner of the focused monitor, longer while the pointer is on them, with
-  their actions as buttons. The bell counts the unread ones and opens the
-  notification center; right click it for do-not-disturb
-  (`[shell.notifications]`). Errors in the config file show up here too,
-  until fixed. Turn it off to keep using mako or dunst
-- **launcher** (Mod+R): type to search the installed apps (by name,
-  description, keywords or command; fuzzy). Apps you start often and
-  lately come first (`[shell.launcher]`)
-- **settings** (Mod+S, `meowm-settings`, or "Settings" in the launcher):
-  - sound: devices, each app's volume and which output it plays on
-  - power: power mode, battery conservation, when to dim, lock, turn the
-    screen off and suspend
-  - network and Bluetooth
-  - wallpaper: thumbnails of the pictures in your wallpaper folders (add
-    your own with the folder picker), and how the picture fits the screen
-  - default apps: the terminal, and what opens links, email, folders, text,
-    pictures, videos, music and PDFs (in `~/.config/mimeapps.list`, which
-    xdg-open and most apps follow)
-  - keyboard, touchpad and mouse: repeat delay and rate, tap to click,
-    natural scrolling, speeds
-  - workspaces and windows: dynamic workspaces, direction, layout, gaps,
-    focus follows mouse
+### Works with
 
-  Preferences are written into your meowm.toml, keeping its comments, and
-  apply at once.
-- readable by screen readers (Orca, through AT-SPI): every bar, panel,
-  popup and the launcher list their buttons, switches, sliders and text
-- a separate process, so a crash in it never takes windows down: meowm
-  starts it, restarts it if it exits (waiting longer each time) and stops it
-  with `enable = false`. waybar and other layer-shell bars still work
-
-</details>
-
-<details>
-<summary><b>Built in, no helper programs needed</b></summary>
-
-- volume, mute, mic mute, media and brightness keys, with a small popup
-  showing the level (`[osd]`). Volume goes through PulseAudio/PipeWire,
-  media keys to the most relevant MPRIS player, brightness through logind
-  (no root, no brightnessctl)
-- wallpaper (`[wallpaper]`, or per monitor in `[[output]]`): fill, fit,
-  stretch, center or tile
-- screenshots of an area, a window, a monitor or all monitors, saved as PNG
-  to `~/Pictures/Screenshots` and/or copied to the clipboard
-  (`[screenshot]`). Picking an area freezes every monitor: drag a rectangle
-  (across monitors too), click a window or a monitor, or press A for all of
-  them; then choose Copy, Save or Copy & save (or C, S, Enter)
-- idle (`[idle]`, off by default): dim, then lock, then turn the monitors
-  off, then suspend; apps playing video hold it off. Optionally lock before
-  the computer sleeps
-- X11 apps through xwayland-satellite, started only when the first X11 app
-  opens (`[xwayland]`)
-
-</details>
-
-<details>
-<summary><b>Desktop tools and protocols</b></summary>
-
-- panels, docks and wallpapers (layer shell: waybar, swaybg)
-- a built-in lock screen (the `lock` action, `idle.lock`, and
-  `idle.lock_before_sleep`). It checks your password through PAM with the
-  `meowm` service, or `login` when there is no `/etc/pam.d/meowm`. On
-  NixOS the module adds `security.pam.services.meowm`. Other screen
-  lockers (swaylock and the like) aren't supported.
-- screenshots and screen recording (grim, wf-recorder), and screen sharing
-  in OBS, browsers and calls through the portal (see
-  [Screen sharing](#screen-sharing))
-- clipboard managers, task bars that list, focus and close windows,
-  wlr-randr / wdisplays / kanshi for monitor changes
-- games: pointer lock and relative motion; touchpad gestures reach apps.
-  Tearing (presenting without waiting for vsync) isn't supported
-- idle notification and inhibition, shortcut capture for VMs, sandboxed
-  (Flatpak) apps kept away from the privileged protocols above
-- input methods (fcitx5, ibus) for apps that support text-input-v3, with
-  the candidate list under the text cursor; virtual keyboards (wtype)
-- IPC: `meowm msg` talks to the running meowm, e.g. `meowm msg windows`,
-  `meowm msg action workspace 3`, `meowm msg output eDP-1 scale 1.25` and
-  `meowm msg subscribe` (JSON events for scripts and bars). Add `--json` for
-  raw replies
-
-</details>
+- Layer-shell bars, docks and wallpapers (waybar, swaybg).
+- grim and wf-recorder, and screen sharing in OBS, browsers and calls (see
+  [Screen sharing](#screen-sharing)).
+- Clipboard managers, task bars, wlr-randr, wdisplays, kanshi.
+- Games: pointer lock and relative motion. Tearing isn't supported.
+- Idle inhibitors, shortcut capture for VMs. Flatpak apps can't use the
+  privileged protocols.
+- Input methods (fcitx5, ibus) in apps with text-input-v3, and virtual
+  keyboards (wtype).
+- `meowm msg` for scripts: `meowm msg windows`,
+  `meowm msg action workspace 3`, `meowm msg output eDP-1 scale 1.25`, and
+  `meowm msg subscribe` for JSON events. Add `--json` for raw replies.
 
 ## Install
 
 ### NixOS
 
-The flake has a package and a NixOS module. The module installs meowm as a
-session (so ly, GDM or SDDM list it) and sets up screen sharing:
+The flake has a package and a NixOS module. The module adds meowm as a
+session for ly, GDM or SDDM and sets up screen sharing:
 
 ```nix
 # flake inputs: meowm.url = "github:369gabriel/meowm";
@@ -307,8 +208,8 @@ programs.meowm.enable = true;
 
 ### From source
 
-Elsewhere, build it with Cargo. It needs libinput, libxkbcommon, Mesa
-(libgbm), libdrm, udev, libseat, Wayland, libpulse and fontconfig:
+Build it with Cargo. It needs libinput, libxkbcommon, Mesa (libgbm), libdrm,
+udev, libseat, Wayland, libpulse and fontconfig.
 
 ```sh
 cargo build --release
@@ -318,23 +219,23 @@ cargo build --release
 
 ### Starting it
 
-Pick **meowm** in your display manager, or log in on a free TTY and run
-`meowm`. On the first start it writes the default config, with every setting
-explained, to `~/.config/meowm/meowm.toml`. Super+Shift+E quits.
+Pick meowm in your display manager, or run `meowm` on a free TTY. The first
+start writes a commented default config to `~/.config/meowm/meowm.toml`.
+Super+Shift+E quits.
 
 ## Configuration
 
 meowm reads `~/.config/meowm/meowm.toml`, or the file given with `--config`.
-A missing file means the defaults, and every setting is optional. Changes
-apply as soon as you save. If the new file has an error, meowm keeps the old
-config, logs the line and column, and shows it as a notification.
+Every setting is optional. Changes apply when you save. If the file has an
+error, meowm keeps the previous config and shows the line and column in a
+notification.
 
 ```sh
-meowm default-config > ~/.config/meowm/meowm.toml   # fully commented defaults
+meowm default-config > ~/.config/meowm/meowm.toml   # commented defaults
 meowm validate                                      # check a config without starting
 ```
 
-A few things to start with:
+For example:
 
 ```toml
 [general]
@@ -361,14 +262,14 @@ Or start from one of the [rices](docs/rices).
 
 ### Power modes
 
-The battery panel and the settings' Power page switch power modes through
+The battery panel and the Power page in Settings switch modes through
 power-profiles-daemon (Power saver, Balanced, Performance) when it runs.
-Without it, if auto-cpufreq is installed, they offer its modes instead:
-Power saver, Automatic and Performance, which run
+Without it, if auto-cpufreq is installed, they offer Power saver, Automatic
+and Performance, which run
 `pkexec auto-cpufreq --force=powersave|reset|performance`.
 
-meowm has no password dialog for pkexec, so allow that one command without
-one. On NixOS:
+meowm has no password dialog for pkexec, so allow that command without one.
+On NixOS:
 
 ```nix
 security.polkit.extraConfig = ''
@@ -382,38 +283,35 @@ security.polkit.extraConfig = ''
 '';
 ```
 
-(The program is the path `which auto-cpufreq` prints.) Until then, choosing a
-mode shows a note in the panel. `services.power-profiles-daemon.enable` is
-the other way, but it can't run alongside auto-cpufreq.
+Use the path `which auto-cpufreq` prints. Until the rule is in place,
+choosing a mode shows a note in the panel. `services.power-profiles-daemon`
+is the other option, but it can't run alongside auto-cpufreq.
 
 ### Screen sharing
 
-Apps share the screen (OBS's "Screen Capture (PipeWire)", browsers, calls)
-through xdg-desktop-portal with its wlr backend, which copies frames from
-meowm. When an app asks, meowm dims every monitor but the one under the
-pointer: click the one to share, or press Escape to cancel. Windows can't be
-shared on their own yet, only whole monitors.
+Apps share the screen through xdg-desktop-portal with its wlr backend. When
+an app asks, meowm dims every monitor but the one under the pointer: click
+the one to share, or press Escape to cancel. Only whole monitors can be
+shared for now, not single windows.
 
-It needs, besides `meowm --session`:
-- xdg-desktop-portal-wlr installed, and chosen for screen sharing under
-  meowm: `resources/meowm-portals.conf`, installed by the package as
-  `share/xdg-desktop-portal/meowm-portals.conf`
-- the portal told to ask meowm: `resources/xdg-desktop-portal-wlr.ini`.
-  Without it the portal uses slurp (click a monitor, no labels) or fails
+On NixOS the module sets this up. Elsewhere:
 
-On NixOS the flake's module does all of it. Elsewhere, install
-xdg-desktop-portal-wlr, put `meowm-portals.conf` in
-`~/.config/xdg-desktop-portal/`, and copy the `.ini` to
-`~/.config/xdg-desktop-portal-wlr/meowm`.
+1. Install xdg-desktop-portal-wlr.
+2. Copy `resources/meowm-portals.conf` to `~/.config/xdg-desktop-portal/`.
+3. Copy `resources/xdg-desktop-portal-wlr.ini` to
+   `~/.config/xdg-desktop-portal-wlr/meowm`. Without it the portal falls back
+   to slurp or fails.
+4. Start meowm with `meowm --session`.
 
 ## Default keys
 
-`Mod` is Super (Alt when meowm runs in a window inside another desktop). Both are configurable (`general.mod_key`,
-`general.mod_key_nested`), and so is every binding below (`[binds]`).
+`Mod` is Super, or Alt when meowm runs in a window inside another desktop
+(`general.mod_key`, `general.mod_key_nested`). Every binding can be changed
+in `[binds]`.
 
 | Keys | Action |
 |---|---|
-| Mod+Return | terminal (`general.terminal`; unset: `$TERMINAL` or the first one installed) |
+| Mod+Return | terminal (`general.terminal`, else `$TERMINAL` or the first one installed) |
 | Mod+R | app launcher |
 | Mod+S | settings |
 | Mod+Q | close window |
@@ -431,34 +329,35 @@ xdg-desktop-portal-wlr, put `meowm-portals.conf` in
 | Mod+Space / Mod+Shift+Space | next / previous layout |
 | Mod+Minus / Mod+Equal | shrink / grow master |
 | Mod+Comma / Mod+Period | more / fewer masters |
-| Mod+left drag / Mod+right drag | tiled: swap places / move the master split; floating: move / resize |
-| Print / Alt+Print / Ctrl+Print / Shift+Print | screenshot a region / window / monitor / all monitors |
-| Mod+Alt+L | lock the screen |
-| Mod+N / Mod+Shift+N | notification center / close the popups |
-| Mod+Ctrl+N | do-not-disturb on or off |
+| Mod+left drag / Mod+right drag | tiled: swap / move master split; floating: move / resize |
+| Print / Alt+Print / Ctrl+Print / Shift+Print | screenshot area / window / monitor / all monitors |
+| Mod+Alt+L | lock |
+| Mod+N / Mod+Shift+N | notification center / close popups |
+| Mod+Ctrl+N | do-not-disturb |
 | Mod+Ctrl+R | power menu |
-| volume, media and brightness keys | what they say, also when locked |
+| volume, media and brightness keys | work when locked too |
 | Mod+Shift+R | reload config |
 | Mod+Shift+E | quit |
 
 ## Troubleshooting
 
-- **Logs** are in `~/.local/state/meowm/`: `meowm.log` (the previous
-  session's in `meowm.log.old`) and the bar's in `meowm-shell.log`. Set
-  `RUST_LOG=meowm=debug` for more detail.
-- **Monitor names** for `[[output]]`: `meowm outputs` lists the connected
-  monitors and their modes. It only reads, so it's safe to run anywhere.
-- **Stuck?** Ctrl+Alt+F1…F12 always switch VTs, and Super+Shift+E quits.
-- **Starting meowm yourself** on a TTY: run `meowm`. Display managers run
-  `meowm --session`, which also tells systemd and D-Bus about the session so
-  portals and screen sharing work.
+- Logs are in `~/.local/state/meowm/`: `meowm.log`, `meowm.log.old` for the
+  previous session, and `meowm-shell.log`. Set `RUST_LOG=meowm=debug` for
+  more.
+- `meowm outputs` lists connected monitors and their modes, for
+  `[[output]]`. It only reads, so it's safe to run anywhere.
+- Ctrl+Alt+F1…F12 switch VTs and Super+Shift+E quits, even if something is
+  stuck.
+- Display managers run `meowm --session`, which also registers the session
+  with systemd and D-Bus so portals work. Plain `meowm` on a TTY runs fine,
+  but screen sharing needs `--session`.
 
 ## Credits
 
 Built on [Smithay](https://github.com/Smithay/smithay). The screenshots use
 art by David Revoy from [Pepper&Carrot](https://www.peppercarrot.com)
 (CC BY 4.0), Katsushika Hokusai's *The Great Wave off Kanagawa* (public
-domain) and the Cosmic Cliffs by NASA, ESA, CSA, and STScI (CC BY 4.0); see
+domain) and the Cosmic Cliffs by NASA, ESA, CSA, and STScI (CC BY 4.0). See
 [docs/rices](docs/rices/README.md#wallpapers-and-credits) for each one.
 
 ## License

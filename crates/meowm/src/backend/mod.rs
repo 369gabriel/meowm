@@ -26,6 +26,42 @@ pub fn render_screencopies(
     }
 }
 
+/// Draws ext-image-copy-capture frames (screen sharing).
+pub fn render_captures(state: &mut State, jobs: Vec<crate::image_capture::CaptureJob>) {
+    let State { backend, meow } = state;
+    match backend {
+        Backend::Winit(b) => winit::render_captures(b, meow, jobs),
+        Backend::Udev(b) => udev::render_captures(b, meow, jobs),
+    }
+}
+
+/// Where clients may allocate dmabufs for shared frames, if anywhere
+/// (nested in another compositor: nowhere, shared memory only).
+pub fn capture_dmabuf_target(state: &mut State) -> Option<crate::image_capture::DmabufTarget> {
+    match &mut state.backend {
+        Backend::Winit(_) => None,
+        Backend::Udev(b) => udev::capture_dmabuf_target(b),
+    }
+}
+
+/// Sets every monitor's gamma table for the night light's temperature.
+/// Nested in another compositor there is none to set.
+pub fn apply_night_light(state: &mut State) {
+    let kelvin = state.meow.night_light.current;
+    if let Backend::Udev(b) = &mut state.backend {
+        udev::set_gamma(b, kelvin);
+    }
+}
+
+/// Puts the monitors' gamma tables back to plain, before exiting.
+pub fn reset_night_light(state: &mut State) {
+    if let Backend::Udev(b) = &mut state.backend
+        && state.meow.night_light.current != meowm_config::NEUTRAL_TEMPERATURE
+    {
+        udev::set_gamma(b, meowm_config::NEUTRAL_TEMPERATURE);
+    }
+}
+
 /// What `output` shows now, without the cursor, in memory.
 pub fn capture_output(
     state: &mut State,

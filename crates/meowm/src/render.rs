@@ -1010,7 +1010,25 @@ impl Meow {
         if self.layout.monitor_at(pos).map(|m| &m.name) != Some(&output.name()) {
             return;
         }
-        let local = pos - origin.to_f64();
+        self.pointer_elements(renderer, origin.to_f64(), scale, out);
+    }
+
+    /// The pointer (and a dragged icon), drawn relative to `origin`
+    /// (global), wherever it is: for capturing a single window.
+    pub fn pointer_elements<R>(
+        &self,
+        renderer: &mut R,
+        origin: Point<f64, Logical>,
+        scale: Scale<f64>,
+        out: &mut Vec<MeowElement<R>>,
+    ) where
+        R: MeowRenderer,
+        R::TextureId: Clone + Send + 'static,
+    {
+        let Some(pointer) = self.seat.get_pointer() else {
+            return;
+        };
+        let local = pointer.current_location() - origin;
 
         if let Some(icon) = &self.dnd_icon {
             let loc = local.to_physical(scale).to_i32_round();

@@ -10,10 +10,10 @@ mod protocol;
 
 pub use action::{
     Action, Adjust, Direction, FocusTarget, LayoutKind, LayoutTarget, MediaCommand, MonitorTarget,
-    OverviewTarget, ParseActionError, ScreenshotDest, ScreenshotTarget, ShellAction,
-    WorkspaceTarget, split_command_line,
+    NightLightMode, OverviewTarget, ParseActionError, ScreenshotDest, ScreenshotTarget,
+    ShellAction, WorkspaceTarget, split_command_line,
 };
 pub use protocol::{
     Event, EventKind, ModeInfo, OutputChange, OutputInfo, OutputState, Reply, Request, Response,
-    WindowInfo, WorkspaceInfo,
+    ShareSource, WindowInfo, WorkspaceInfo,
 };

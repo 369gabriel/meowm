@@ -11,6 +11,7 @@ mod color;
 mod gestures;
 mod idle;
 mod input;
+mod night_light;
 mod output;
 mod rules;
 pub mod shell;
@@ -38,6 +39,7 @@ pub use input::{
     ScrollMethod, SendEvents,
 };
 pub use meowm_ipc::{Action, LayoutKind};
+pub use night_light::{ClockTime, MIN_TEMPERATURE, NEUTRAL_TEMPERATURE, NightLight};
 pub use output::{
     LidClose, ModeInfo, ModeSpec, Modeline, OutputConfig, OutputId, OutputSettings, Outputs,
     Profile, Side, Transform, Vrr, WorkspacePin, name_matches,
@@ -65,6 +67,7 @@ pub struct Config {
     pub wallpaper: Wallpaper,
     pub screenshot: Screenshot,
     pub idle: Idle,
+    pub night_light: NightLight,
     pub osd: Osd,
     pub overview: Overview,
     pub xwayland: Xwayland,
@@ -103,6 +106,7 @@ impl Default for Config {
             wallpaper: Wallpaper::default(),
             screenshot: Screenshot::default(),
             idle: Idle::default(),
+            night_light: NightLight::default(),
             osd: Osd::default(),
             overview: Overview::default(),
             xwayland: Xwayland::default(),

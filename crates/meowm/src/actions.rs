@@ -96,6 +96,10 @@ impl State {
                 self.power_off_monitors();
                 return;
             }
+            Action::NightLight(mode) => {
+                self.night_light_action(mode);
+                return;
+            }
             Action::Suspend => {
                 self.meow.services.suspend();
                 return;

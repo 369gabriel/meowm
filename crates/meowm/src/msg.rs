@@ -5,8 +5,8 @@ use std::{fmt::Write as _, str::FromStr};
 use anyhow::{Context, bail};
 use clap::Subcommand;
 use meowm_ipc::{
-    Action, EventKind, OutputChange, OutputInfo, Reply, Request, WindowInfo, WorkspaceInfo,
-    client::Connection,
+    Action, EventKind, OutputChange, OutputInfo, Reply, Request, ShareSource, WindowInfo,
+    WorkspaceInfo, client::Connection,
 };
 
 #[derive(Subcommand)]
@@ -37,10 +37,12 @@ pub enum MsgCommand {
     Subscribe {
         kinds: Vec<String>,
     },
-    /// Ask the user to click a monitor, and print its name (exits with 1
-    /// when cancelled). This is xdg-desktop-portal-wlr's chooser for screen
-    /// sharing: given its list on stdin ("Monitor: <name> ..."), it prints
-    /// the line of the monitor picked.
+    /// Ask the user to click a monitor or a window, and print it (exits
+    /// with 1 when cancelled). This is xdg-desktop-portal-wlr's chooser for
+    /// screen sharing: given its list on stdin ("Monitor: <name> ...",
+    /// "Window: <title> (<id>)"), it offers what's listed and prints the
+    /// line picked. Without a list it prints a monitor's name or
+    /// "Window: <id>".
     PickOutput,
 }
 
@@ -124,6 +126,9 @@ pub fn run(cmd: MsgCommand, json: bool) -> anyhow::Result<()> {
         Reply::FocusedWindow(Some(w)) => println!("{}", format_window(&w)),
         Reply::FocusedWindow(None) => println!("no window is focused"),
         Reply::Picked(name) => println!("{}", name.unwrap_or_default()),
+        Reply::PickedSource(source) => {
+            println!("{}", source.map(|s| bare_line(&s)).unwrap_or_default())
+        }
     }
     Ok(())
 }
@@ -137,31 +142,72 @@ fn pick_output(conn: &mut Connection) -> anyhow::Result<()> {
     } else {
         stdin.lock().lines().map_while(Result::ok).collect()
     };
-    let name = match conn.send(&Request::PickOutput)? {
-        Ok(Reply::Picked(Some(name))) => name,
-        Ok(Reply::Picked(None)) => bail!("cancelled"),
-        Ok(other) => bail!("unexpected reply: {other:?}"),
-        Err(err) => bail!("{err}"),
+    // Without a list (xdg-desktop-portal-wlr's "simple" chooser, or a
+    // terminal) anything goes.
+    let (monitors, windows) = if offered.is_empty() {
+        (true, true)
+    } else {
+        (
+            offered.iter().any(|l| l.starts_with("Monitor: ")),
+            offered.iter().any(|l| l.starts_with("Window: ")),
+        )
+    };
+    let source = if windows {
+        match conn.send(&Request::PickSource { monitors, windows })? {
+            Ok(Reply::PickedSource(Some(source))) => source,
+            Ok(Reply::PickedSource(None)) => bail!("cancelled"),
+            Ok(other) => bail!("unexpected reply: {other:?}"),
+            Err(err) => bail!("{err}"),
+        }
+    } else if monitors {
+        // The request a meowm from before window sharing knows too.
+        match conn.send(&Request::PickOutput)? {
+            Ok(Reply::Picked(Some(name))) => ShareSource::Monitor(name),
+            Ok(Reply::Picked(None)) => bail!("cancelled"),
+            Ok(other) => bail!("unexpected reply: {other:?}"),
+            Err(err) => bail!("{err}"),
+        }
+    } else {
+        bail!("nothing to pick from");
     };
     if offered.is_empty() {
-        println!("{name}");
+        println!("{}", bare_line(&source));
         return Ok(());
     }
-    match offered_line(&offered, &name) {
+    match offered_line(&offered, &source) {
         Some(line) => println!("{line}"),
-        None => bail!("{name} wasn't offered"),
+        None => bail!("{} wasn't offered", bare_line(&source)),
     }
     Ok(())
 }
 
-/// The chooser line for monitor `name`: "Monitor: <name>" or "Monitor:
-/// <name> <description>".
-fn offered_line<'a>(offered: &'a [String], name: &str) -> Option<&'a str> {
-    offered.iter().map(String::as_str).find(|line| {
-        line.strip_prefix("Monitor: ").is_some_and(|rest| {
-            rest == name || rest.strip_prefix(name).is_some_and(|r| r.starts_with(' '))
+/// What the chooser prints without a list: the monitor's name, or
+/// "Window: <identifier>".
+fn bare_line(source: &ShareSource) -> String {
+    match source {
+        ShareSource::Monitor(name) => name.clone(),
+        ShareSource::Window { identifier, .. } => format!("Window: {identifier}"),
+    }
+}
+
+/// The chooser line for `source`: "Monitor: <name>" or "Monitor: <name>
+/// <description>" for a monitor, "Window: <title> (<identifier>)" for a
+/// window.
+fn offered_line<'a>(offered: &'a [String], source: &ShareSource) -> Option<&'a str> {
+    offered
+        .iter()
+        .map(String::as_str)
+        .find(|line| match source {
+            ShareSource::Monitor(name) => line.strip_prefix("Monitor: ").is_some_and(|rest| {
+                rest == name
+                    || rest
+                        .strip_prefix(name.as_str())
+                        .is_some_and(|r| r.starts_with(' '))
+            }),
+            ShareSource::Window { identifier, .. } => {
+                line.starts_with("Window: ") && line.ends_with(&format!(" ({identifier})"))
+            }
         })
-    })
 }
 
 /// Quotes an argument for the action parser if it needs it.
@@ -383,14 +429,46 @@ mod tests {
             "Monitor: DP-1 LG Electronics LG ULTRAGEAR".to_owned(),
             "Monitor: DP-10 Philips".to_owned(),
             "Window: kitty (abc)".to_owned(),
+            "Window: notes (draft) (abcd)".to_owned(),
         ];
-        assert_eq!(offered_line(&offered, "DP-1"), Some(offered[0].as_str()));
-        assert_eq!(offered_line(&offered, "DP-10"), Some(offered[1].as_str()));
-        assert_eq!(offered_line(&offered, "DP-2"), None);
+        let monitor = |name: &str| ShareSource::Monitor(name.to_owned());
+        let window = |id: &str| ShareSource::Window {
+            identifier: id.to_owned(),
+            title: String::new(),
+        };
         assert_eq!(
-            offered_line(&["Monitor: eDP-1".to_owned()], "eDP-1"),
+            offered_line(&offered, &monitor("DP-1")),
+            Some(offered[0].as_str())
+        );
+        assert_eq!(
+            offered_line(&offered, &monitor("DP-10")),
+            Some(offered[1].as_str())
+        );
+        assert_eq!(offered_line(&offered, &monitor("DP-2")), None);
+        assert_eq!(
+            offered_line(&["Monitor: eDP-1".to_owned()], &monitor("eDP-1")),
             Some("Monitor: eDP-1")
         );
+        assert_eq!(
+            offered_line(&offered, &window("abc")),
+            Some(offered[2].as_str())
+        );
+        // A title with parentheses in it.
+        assert_eq!(
+            offered_line(&offered, &window("abcd")),
+            Some(offered[3].as_str())
+        );
+        assert_eq!(offered_line(&offered, &window("draft")), None);
+    }
+
+    #[test]
+    fn prints_without_a_list() {
+        assert_eq!(bare_line(&ShareSource::Monitor("DP-1".into())), "DP-1");
+        let window = ShareSource::Window {
+            identifier: "abc".into(),
+            title: "kitty".into(),
+        };
+        assert_eq!(bare_line(&window), "Window: abc");
     }
 
     #[test]

@@ -426,6 +426,42 @@ impl FromStr for MediaCommand {
     }
 }
 
+/// What a `night-light` action does: `on` and `off` override the
+/// schedule, `auto` goes back to it, `toggle` flips what shows now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum NightLightMode {
+    On,
+    Off,
+    Toggle,
+    Auto,
+}
+
+impl NightLightMode {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::On => "on",
+            Self::Off => "off",
+            Self::Toggle => "toggle",
+            Self::Auto => "auto",
+        }
+    }
+}
+
+impl FromStr for NightLightMode {
+    type Err = ParseActionError;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        [Self::On, Self::Off, Self::Toggle, Self::Auto]
+            .into_iter()
+            .find(|c| c.as_str() == s)
+            .ok_or_else(|| {
+                ParseActionError::new(format!(
+                    "unknown night-light mode `{s}`: use on, off, toggle or auto"
+                ))
+            })
+    }
+}
+
 /// A value that is either set outright (`0.5`) or changed relative to the
 /// current value (`+0.05`, `-1`).
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -568,6 +604,8 @@ pub enum Action {
     Brightness(Adjust<i32>),
     /// Lock the screen.
     Lock,
+    /// Warmer colors at night: `night-light toggle`, `night-light auto`.
+    NightLight(NightLightMode),
     /// Turn the monitors off until the next input.
     PowerOffMonitors,
     /// Suspend the computer.
@@ -610,6 +648,7 @@ impl Action {
             Self::Brightness(_) => "brightness",
             Self::Lock => "lock",
             Self::PowerOffMonitors => "power-off-monitors",
+            Self::NightLight(_) => "night-light",
             Self::Suspend => "suspend",
             Self::Shell(a) => a.as_str(),
         }
@@ -750,6 +789,7 @@ impl FromStr for Action {
                 .map(Self::Brightness),
             "lock" => no_args(Self::Lock),
             "power-off-monitors" => no_args(Self::PowerOffMonitors),
+            "night-light" => one_arg()?.parse().map(Self::NightLight),
             "suspend" => no_args(Self::Suspend),
             "" => Err(ParseActionError::new("empty action")),
             _ => match ShellAction::ALL.into_iter().find(|a| a.as_str() == verb) {
@@ -815,6 +855,7 @@ impl fmt::Display for Action {
             Self::Overview(t) => write!(f, " {t}"),
             Self::Volume(a) | Self::Brightness(a) => write!(f, " {a}"),
             Self::Media(c) => write!(f, " {}", c.as_str()),
+            Self::NightLight(m) => write!(f, " {}", m.as_str()),
             Self::None
             | Self::SpawnTerminal
             | Self::Close
@@ -994,6 +1035,8 @@ mod tests {
             "brightness 30",
             "lock",
             "power-off-monitors",
+            "night-light toggle",
+            "night-light auto",
             "suspend",
         ] {
             let action: Action = s.parse().unwrap_or_else(|e| panic!("{s}: {e}"));

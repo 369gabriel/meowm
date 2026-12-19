@@ -198,12 +198,21 @@ impl State {
 
     /// Tells task bars a window is gone.
     pub fn remove_toplevel_handle(&mut self, window: &Window) {
-        if let Some(handle) = toplevel_slot(window).borrow_mut().take() {
+        let handle = toplevel_slot(window).borrow_mut().take();
+        if let Some(handle) = handle {
+            // Sharing the window ends with it.
+            self.meow.image_capture_window_gone(&handle);
             self.meow
                 .foreign_toplevel_list_state
                 .remove_toplevel(&handle);
         }
     }
+}
+
+/// A mapped window's entry in the toplevel list (screen sharing picks
+/// windows by it).
+pub fn toplevel_handle(window: &Window) -> Option<ForeignToplevelHandle> {
+    toplevel_slot(window).borrow().clone()
 }
 
 /// A window's entry in the toplevel list, while it is mapped.

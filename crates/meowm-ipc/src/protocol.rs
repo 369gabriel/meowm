@@ -31,6 +31,24 @@ pub enum Request {
     /// [`Reply::Picked`] once they do. Send nothing else on the connection
     /// until then.
     PickOutput,
+    /// Asks the user to pick what to share: a monitor, a window, or either
+    /// (at least one must be allowed). Answered with
+    /// [`Reply::PickedSource`] once they do. Send nothing else on the
+    /// connection until then.
+    PickSource {
+        monitors: bool,
+        windows: bool,
+    },
+}
+
+/// What the user chose to share.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ShareSource {
+    /// A monitor, by connector name.
+    Monitor(String),
+    /// A window, by its ext-foreign-toplevel-list identifier.
+    Window { identifier: String, title: String },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -109,6 +127,8 @@ pub enum Reply {
     FocusedWindow(Option<WindowInfo>),
     /// The monitor picked, or `None` when cancelled.
     Picked(Option<String>),
+    /// The monitor or window picked, or `None` when cancelled.
+    PickedSource(Option<ShareSource>),
 }
 
 /// The answer to one request: `{"Ok": reply}` or `{"Err": "message"}`.

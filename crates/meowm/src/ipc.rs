@@ -351,7 +351,11 @@ impl State {
                 return (Some(Ok(Reply::Ok)), new);
             }
             Request::PickOutput => {
-                self.start_share_picker(id);
+                self.start_share_picker(id, true, false, false);
+                return (None, Vec::new());
+            }
+            Request::PickSource { monitors, windows } => {
+                self.start_share_picker(id, monitors, windows, true);
                 return (None, Vec::new());
             }
         };

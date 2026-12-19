@@ -176,6 +176,7 @@ impl State {
         self.meow.output_management.dirty = true;
         crate::backend::config_changed(self);
         self.apply_idle_config();
+        self.apply_night_light_config(old.night_light != self.meow.config.night_light);
         self.apply_shell_config();
     }
 }

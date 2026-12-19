@@ -219,6 +219,19 @@ pub fn render_screencopies(
     }
 }
 
+/// Draws ext-image-copy-capture frames (screen sharing).
+pub fn render_captures(
+    b: &mut WinitBackend,
+    meow: &crate::state::Meow,
+    jobs: Vec<crate::image_capture::CaptureJob>,
+) {
+    let clear = meow.config.decoration.background.premultiplied();
+    let renderer = b.backend.renderer();
+    for job in jobs {
+        job.complete(renderer, meow, clear);
+    }
+}
+
 fn render(state: &mut State) {
     let Backend::Winit(b) = &mut state.backend else {
         return;

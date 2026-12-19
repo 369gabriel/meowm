@@ -518,6 +518,46 @@ pub fn render_screencopies(
     }
 }
 
+/// Draws ext-image-copy-capture frames, on the primary GPU.
+pub fn render_captures(
+    b: &mut UdevBackend,
+    meow: &Meow,
+    jobs: Vec<crate::image_capture::CaptureJob>,
+) {
+    let clears: Vec<[f32; 4]> = jobs
+        .iter()
+        .map(|job| {
+            b.surface_mut(job.target.output())
+                .and_then(|s| s.background)
+                .unwrap_or(meow.config.decoration.background)
+                .premultiplied()
+        })
+        .collect();
+    let mut renderer = match b.gpus.single_renderer(&b.primary_gpu) {
+        Ok(r) => r,
+        Err(err) => {
+            warn!("no renderer for screen sharing: {err:?}");
+            jobs.into_iter().for_each(|job| job.fail());
+            return;
+        }
+    };
+    for (job, clear) in jobs.into_iter().zip(clears) {
+        job.complete(&mut renderer, meow, clear);
+    }
+}
+
+/// The primary GPU and the formats it can draw shared frames in.
+pub fn capture_dmabuf_target(b: &mut UdevBackend) -> Option<crate::image_capture::DmabufTarget> {
+    let device = b.primary_gpu.dev_id();
+    let mut renderer = b.gpus.single_renderer(&b.primary_gpu).ok()?;
+    let formats = renderer
+        .gles()
+        .egl_context()
+        .dmabuf_render_formats()
+        .clone();
+    Some(crate::image_capture::DmabufTarget::new(device, &formats))
+}
+
 impl MeowRenderer for MultiRenderer<'_, '_, GbmGles, GbmGles> {
     fn gles(&mut self) -> &mut GlesRenderer {
         self.as_mut()
@@ -1332,6 +1372,9 @@ fn enable(
     });
 
     crate::wallpaper::set_look(&output, look(s));
+    if meow.night_light.current != meowm_config::NEUTRAL_TEMPERATURE {
+        set_crtc_gamma(dev.drm.device(), c.crtc, &output, meow.night_light.current);
+    }
     // Mirrors aren't monitors to clients: nothing can be put on them.
     let global = mirror
         .is_none()
@@ -1842,7 +1885,40 @@ fn activate_session(state: &mut State) {
         rescan(state, node);
     }
     apply_outputs(state);
+    // Whoever had the display meanwhile may have changed the gamma tables.
+    crate::backend::apply_night_light(state);
     state.queue_redraw_all();
+}
+
+/// Sets every monitor's gamma table for white at `kelvin`.
+pub fn set_gamma(b: &mut UdevBackend, kelvin: u32) {
+    if !b.session.is_active() {
+        // Done when the session comes back.
+        return;
+    }
+    for dev in b.devices.values() {
+        for surface in dev.surfaces.values() {
+            set_crtc_gamma(dev.drm.device(), surface.crtc, &surface.output, kelvin);
+        }
+    }
+}
+
+fn set_crtc_gamma(drm: &DrmDevice, crtc: crtc::Handle, output: &Output, kelvin: u32) {
+    let size = match drm.get_crtc(crtc) {
+        Ok(info) => info.gamma_length() as usize,
+        Err(err) => {
+            debug!("{}: no gamma size: {err}", output.name());
+            return;
+        }
+    };
+    if size < 2 {
+        debug!("{}: no gamma table, so no night light", output.name());
+        return;
+    }
+    let [r, g, bl] = crate::night_light::gamma_ramp(kelvin, size);
+    if let Err(err) = drm.set_gamma(crtc, &r, &g, &bl) {
+        warn!("{}: cannot set the night light: {err}", output.name());
+    }
 }
 
 /// Turns every monitor off (blank, in power saving) or back on.

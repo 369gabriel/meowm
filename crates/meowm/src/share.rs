@@ -1,19 +1,21 @@
-//! Screen sharing: the monitor picker.
+//! Screen sharing: picking a monitor or a window.
 //!
 //! Screen sharing itself goes through xdg-desktop-portal-wlr, which copies
-//! frames with wlr-screencopy (see `screencopy`) into PipeWire. When an app
-//! asks to share a screen, the portal runs its chooser, `meowm msg
-//! pick-output`, which asks the compositor over IPC; the answer goes back
-//! when the user picks.
+//! frames with ext-image-copy-capture (see `image_capture`; older portals
+//! use wlr-screencopy, see `screencopy`) into PipeWire. When an app asks to
+//! share, the portal runs its chooser, `meowm msg pick-output`, which asks
+//! the compositor over IPC; the answer goes back when the user picks.
 //!
-//! While picking, every monitor shows a label, the one under the pointer is
-//! outlined and the others are dimmed. A click (or Enter) shares the monitor
-//! under the pointer; Escape or another button cancels.
+//! While picking a monitor, every monitor shows a label, the one under the
+//! pointer is outlined and the others are dimmed. While picking a window,
+//! the window under the pointer is outlined and everything else dimmed.
+//! Tab switches between the two when the app accepts both. A click (or
+//! Enter) shares what is outlined; Escape or another button cancels.
 
 use std::collections::HashMap;
 
 use meowm_config::Color;
-use meowm_ipc::Reply;
+use meowm_ipc::{Reply, ShareSource};
 use meowm_ui::{Text, TextStyle};
 use smithay::{
     backend::{
@@ -23,6 +25,7 @@ use smithay::{
             utils::CommitCounter,
         },
     },
+    desktop::Window,
     input::pointer::{CursorIcon, CursorImageStatus},
     output::Output,
     reexports::wayland_server::protocol::wl_surface::WlSurface,
@@ -33,6 +36,7 @@ use tracing::info;
 
 use crate::picture::Picture;
 use crate::{
+    handlers::toplevel_handle,
     layout::Rect,
     render::MeowElement,
     shaders::MeowRenderer,
@@ -42,27 +46,52 @@ use crate::{
 pub struct SharePicker {
     /// The IPC client waiting for the answer.
     pub requester: u64,
+    /// It asked with `PickSource` (else `PickOutput`, monitors only).
+    source_reply: bool,
+    monitors_allowed: bool,
+    windows_allowed: bool,
+    mode: Mode,
     pointer: Point<f64, Logical>,
+    /// The window under the pointer, while picking windows.
+    hovered: Option<Window>,
+    look: LabelLook,
+    /// Per monitor.
     monitors: HashMap<String, Overlay>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Mode {
+    Monitor,
+    Window,
 }
 
 struct Overlay {
     label: Picture,
     /// Logical.
     size: Size<i32, Logical>,
-    /// The dimming rectangle, then the outline's 4 sides.
-    ids: [Id; 5],
+    /// Dimming rectangles, then outline sides.
+    ids: [Id; 8],
 }
 
 const DIM: [f32; 4] = [0.0, 0.0, 0.0, 0.5];
 /// The outline, in logical pixels.
 const OUTLINE: i32 = 4;
+/// Space under a window-mode label, logical.
+const LABEL_MARGIN: i32 = 48;
 
 #[derive(Clone, Copy)]
 struct Colors {
     panel: Color,
     fg: Color,
     dim: Color,
+}
+
+#[derive(Clone)]
+struct LabelLook {
+    colors: Colors,
+    family: String,
+    font_size: f32,
+    radius: f32,
 }
 
 impl State {
@@ -83,72 +112,70 @@ impl State {
         }
     }
 
-    /// Asks the user which monitor to share, for IPC client `requester`.
-    pub fn start_share_picker(&mut self, requester: u64) {
-        if self.meow.is_locked() || self.meow.region_picker.is_some() {
-            self.meow.ipc_reply(requester, Ok(Reply::Picked(None)));
+    /// Asks the user what to share, for IPC client `requester`: a monitor
+    /// and/or a window. `source_reply`: answer with
+    /// [`Reply::PickedSource`] (else [`Reply::Picked`]).
+    pub fn start_share_picker(
+        &mut self,
+        requester: u64,
+        monitors: bool,
+        windows: bool,
+        source_reply: bool,
+    ) {
+        if self.meow.is_locked() || self.meow.region_picker.is_some() || !(monitors || windows) {
+            let reply = if source_reply {
+                Reply::PickedSource(None)
+            } else {
+                Reply::Picked(None)
+            };
+            self.meow.ipc_reply(requester, Ok(reply));
             return;
         }
         // A newer request wins; the older one is cancelled.
         self.end_share_picker(None);
 
         let shell = &self.meow.config.shell;
-        let colors = Colors {
-            panel: shell.theme.panel,
-            fg: shell.theme.foreground,
-            dim: shell.theme.dim,
+        let look = LabelLook {
+            colors: Colors {
+                panel: shell.theme.panel,
+                fg: shell.theme.foreground,
+                dim: shell.theme.dim,
+            },
+            family: shell.font.clone(),
+            font_size: shell.font_size,
+            radius: shell.theme.panel_radius,
         };
-        let (family, font_size, radius) = (
-            shell.font.clone(),
-            shell.font_size,
-            shell.theme.panel_radius,
-        );
-        let text = self.meow.text.get_or_insert_with(|| Text::new(&family));
-        text.set_family(&family);
-        let mut monitors = HashMap::new();
-        for output in &self.meow.outputs {
-            let name = output.name();
-            let props = output.physical_properties();
-            let model = format!("{} {}", props.make, props.model);
-            let what = if model.trim().is_empty() || props.make == "Unknown" {
-                name.clone()
-            } else {
-                format!("{name} · {}", model.trim())
-            };
-            let scale = output.current_scale().fractional_scale() as f32;
-            let label = draw_label(
-                text,
-                scale,
-                font_size,
-                radius,
-                colors,
-                "Share this screen?",
-                &what,
-                "Click it to share it, or press Escape to cancel",
-            );
-            if let Some((label, size)) = label {
-                monitors.insert(
-                    name,
-                    Overlay {
-                        label,
-                        size,
-                        ids: std::array::from_fn(|_| Id::new()),
-                    },
-                );
-            }
-        }
         let pointer = self
             .meow
             .seat
             .get_pointer()
             .map(|p| p.current_location())
             .unwrap_or_default();
-        info!("asking which monitor to share");
+        info!(
+            "asking which {} to share",
+            match (monitors, windows) {
+                (true, true) => "monitor or window",
+                (true, false) => "monitor",
+                _ => "window",
+            }
+        );
         self.meow.share_picker = Some(SharePicker {
             requester,
+            source_reply,
+            monitors_allowed: monitors,
+            windows_allowed: windows,
+            mode: if monitors {
+                Mode::Monitor
+            } else {
+                Mode::Window
+            },
             pointer,
-            monitors,
+            hovered: None,
+            look,
+            monitors: HashMap::new(),
         });
+        self.meow.update_share_hover();
+        self.meow.draw_share_labels();
         self.meow.cursor_status = CursorImageStatus::Named(CursorIcon::Pointer);
         // Nothing under the pointer gets its events meanwhile.
         self.pointer_to(None);
@@ -156,9 +183,15 @@ impl State {
     }
 
     pub fn share_picker_motion(&mut self, pos: Point<f64, Logical>) {
-        if let Some(picker) = &mut self.meow.share_picker {
-            picker.pointer = pos;
+        let Some(picker) = &mut self.meow.share_picker else {
+            return;
+        };
+        picker.pointer = pos;
+        if self.meow.update_share_hover() {
+            self.meow.draw_share_labels();
         }
+        // The outline follows the pointer.
+        self.queue_redraw_all();
     }
 
     /// The left button picks, the others cancel.
@@ -167,46 +200,71 @@ impl State {
             return;
         }
         if button == 0x110 {
-            let choice = self.share_picker_choice();
-            self.end_share_picker(choice);
+            // Clicking next to the windows picks nothing.
+            if let Some(choice) = self.share_picker_choice() {
+                self.end_share_picker(Some(choice));
+            }
         } else {
             self.end_share_picker(None);
         }
     }
 
-    /// Enter picks, Escape cancels. Returns whether the key was the
-    /// picker's.
+    /// Enter picks, Tab switches between monitors and windows, Escape
+    /// cancels. Returns whether the key was the picker's.
     pub fn share_picker_key(&mut self, keysym: u32) -> bool {
         use smithay::input::keyboard::keysyms;
-        if self.meow.share_picker.is_none() {
+        let Some(picker) = &mut self.meow.share_picker else {
             return false;
-        }
+        };
         match keysym {
             keysyms::KEY_Escape => self.end_share_picker(None),
             keysyms::KEY_Return | keysyms::KEY_KP_Enter | keysyms::KEY_space => {
-                let choice = self.share_picker_choice();
-                self.end_share_picker(choice);
+                if let Some(choice) = self.share_picker_choice() {
+                    self.end_share_picker(Some(choice));
+                }
+            }
+            keysyms::KEY_Tab | keysyms::KEY_ISO_Left_Tab
+                if picker.monitors_allowed && picker.windows_allowed =>
+            {
+                picker.mode = match picker.mode {
+                    Mode::Monitor => Mode::Window,
+                    Mode::Window => Mode::Monitor,
+                };
+                self.meow.update_share_hover();
+                self.meow.draw_share_labels();
+                self.queue_redraw_all();
             }
             _ => {}
         }
         true
     }
 
-    fn share_picker_choice(&self) -> Option<String> {
+    fn share_picker_choice(&self) -> Option<ShareSource> {
         let picker = self.meow.share_picker.as_ref()?;
-        self.meow
-            .layout
-            .monitor_at(picker.pointer)
-            .map(|m| m.name.clone())
+        match picker.mode {
+            Mode::Monitor => self
+                .meow
+                .layout
+                .monitor_at(picker.pointer)
+                .map(|m| ShareSource::Monitor(m.name.clone())),
+            Mode::Window => {
+                let handle = toplevel_handle(picker.hovered.as_ref()?)?;
+                Some(ShareSource::Window {
+                    identifier: handle.identifier(),
+                    title: handle.title(),
+                })
+            }
+        }
     }
 
     /// Closes the picker and answers with `choice`.
-    pub fn end_share_picker(&mut self, choice: Option<String>) {
+    pub fn end_share_picker(&mut self, choice: Option<ShareSource>) {
         let Some(picker) = self.meow.share_picker.take() else {
             return;
         };
         match &choice {
-            Some(name) => info!("sharing {name}"),
+            Some(ShareSource::Monitor(name)) => info!("sharing {name}"),
+            Some(ShareSource::Window { title, .. }) => info!("sharing the window {title:?}"),
             None => info!("screen sharing cancelled"),
         }
         self.meow.cursor_status = CursorImageStatus::default_named();
@@ -218,12 +276,118 @@ impl State {
             .and_then(|p| self.meow.surface_under(p.current_location()));
         self.pointer_to(under);
         self.queue_redraw_all();
-        self.meow
-            .ipc_reply(picker.requester, Ok(Reply::Picked(choice)));
+        let reply = if picker.source_reply {
+            Reply::PickedSource(choice)
+        } else {
+            Reply::Picked(choice.and_then(|c| match c {
+                ShareSource::Monitor(name) => Some(name),
+                ShareSource::Window { .. } => None,
+            }))
+        };
+        self.meow.ipc_reply(picker.requester, Ok(reply));
     }
 }
 
 impl Meow {
+    /// Finds the window under the pointer while picking windows. Returns
+    /// whether it changed.
+    fn update_share_hover(&mut self) -> bool {
+        let Some(picker) = &self.share_picker else {
+            return false;
+        };
+        let hovered = match picker.mode {
+            Mode::Monitor => None,
+            Mode::Window => self
+                .window_under(picker.pointer)
+                .filter(|w| toplevel_handle(w).is_some()),
+        };
+        let picker = self.share_picker.as_mut().expect("checked above");
+        if picker.hovered == hovered {
+            return false;
+        }
+        picker.hovered = hovered;
+        true
+    }
+
+    /// Draws each monitor's label for what is being picked.
+    fn draw_share_labels(&mut self) {
+        let Some(picker) = &self.share_picker else {
+            return;
+        };
+        let look = picker.look.clone();
+        let (mode, both) = (
+            picker.mode,
+            picker.monitors_allowed && picker.windows_allowed,
+        );
+        let hovered = picker.hovered.as_ref().and_then(toplevel_handle).map(|h| {
+            let (title, app) = (h.title(), h.app_id());
+            match (title.is_empty(), app.is_empty()) {
+                (false, false) => format!("{title} · {app}"),
+                (false, true) => title,
+                (true, false) => app,
+                (true, true) => "A window".to_owned(),
+            }
+        });
+        let text = self.text.get_or_insert_with(|| Text::new(&look.family));
+        text.set_family(&look.family);
+        let mut monitors = HashMap::new();
+        for output in &self.outputs {
+            let name = output.name();
+            let (title, what, hint) = match mode {
+                Mode::Monitor => {
+                    let props = output.physical_properties();
+                    let model = format!("{} {}", props.make, props.model);
+                    let what = if model.trim().is_empty() || props.make == "Unknown" {
+                        name.clone()
+                    } else {
+                        format!("{name} · {}", model.trim())
+                    };
+                    let hint = if both {
+                        "Click it to share it · Tab to pick a window · Escape to cancel"
+                    } else {
+                        "Click it to share it, or press Escape to cancel"
+                    };
+                    ("Share this screen?", what, hint)
+                }
+                Mode::Window => {
+                    let what = hovered
+                        .clone()
+                        .unwrap_or_else(|| "Point at a window".to_owned());
+                    let hint = if both {
+                        "Click it to share it · Tab to pick a screen · Escape to cancel"
+                    } else {
+                        "Click it to share it, or press Escape to cancel"
+                    };
+                    ("Share this window?", what, hint)
+                }
+            };
+            let scale = output.current_scale().fractional_scale() as f32;
+            let label = draw_label(
+                text,
+                scale,
+                look.font_size,
+                look.radius,
+                look.colors,
+                title,
+                &what,
+                hint,
+            );
+            if let Some((label, size)) = label {
+                // Keep the element ids, so redrawing a label isn't a new
+                // element each time.
+                let ids = self
+                    .share_picker
+                    .as_mut()
+                    .and_then(|p| p.monitors.remove(&name))
+                    .map_or_else(|| std::array::from_fn(|_| Id::new()), |o| o.ids);
+                monitors.insert(name, Overlay { label, size, ids });
+            }
+        }
+        if let Some(picker) = &mut self.share_picker {
+            picker.monitors = monitors;
+        }
+    }
+
     pub fn share_picker_elements<R>(
         &self,
         renderer: &mut R,
@@ -244,10 +408,17 @@ impl Meow {
         let fractional = output.current_scale().fractional_scale();
         let scale = Scale::from(fractional);
         let size = mon.geometry.size;
-        let label_at = Point::<i32, Logical>::from((
-            (size.w - overlay.size.w) / 2,
-            (size.h - overlay.size.h) / 2,
-        ));
+        let label_at = match picker.mode {
+            Mode::Monitor => Point::<i32, Logical>::from((
+                (size.w - overlay.size.w) / 2,
+                (size.h - overlay.size.h) / 2,
+            )),
+            // Out of the way of the windows, mostly.
+            Mode::Window => Point::<i32, Logical>::from((
+                (size.w - overlay.size.w) / 2,
+                (size.h - overlay.size.h - LABEL_MARGIN).max(0),
+            )),
+        };
         if let Ok(elem) = overlay.label.element(
             renderer,
             label_at.to_f64().to_physical(fractional),
@@ -266,27 +437,59 @@ impl Meow {
                 Kind::Unspecified,
             ))
         };
+        let accent = self
+            .config
+            .shell
+            .theme
+            .accent
+            .unwrap_or(self.config.decoration.border.active)
+            .premultiplied();
+        let whole = Rect::from_size(size);
+
+        // What gets outlined on this monitor, in its coordinates.
+        let lit = match picker.mode {
+            Mode::Monitor => mon
+                .geometry
+                .to_f64()
+                .contains(picker.pointer)
+                .then_some(whole),
+            Mode::Window => picker.hovered.as_ref().and_then(|w| {
+                if self.layout.monitor_of(w)?.name != name {
+                    return None;
+                }
+                let r = self
+                    .window_rect(self.layout.tile(w)?)
+                    .intersection(mon.geometry)?;
+                Some(Rect::new(r.loc - mon.geometry.loc, r.size))
+            }),
+        };
+        let Some(lit) = lit else {
+            out.push(solid(&overlay.ids[0], whole, DIM));
+            return;
+        };
+        let (x, y, w, h, o) = (lit.loc.x, lit.loc.y, lit.size.w, lit.size.h, OUTLINE);
         let rect = |x: i32, y: i32, w: i32, h: i32| Rect::new((x, y).into(), (w, h).into());
-        if mon.geometry.to_f64().contains(picker.pointer) {
-            let accent = self
-                .config
-                .shell
-                .theme
-                .accent
-                .unwrap_or(self.config.decoration.border.active)
-                .premultiplied();
-            let (w, h, o) = (size.w, size.h, OUTLINE);
-            let sides = [
-                rect(0, 0, w, o),
-                rect(0, h - o, w, o),
-                rect(0, o, o, h - 2 * o),
-                rect(w - o, o, o, h - 2 * o),
-            ];
-            for (r, id) in sides.into_iter().zip(&overlay.ids[1..]) {
-                out.push(solid(id, r, accent));
+        // The outline, inside the lit rectangle.
+        let sides = [
+            rect(x, y, w, o),
+            rect(x, y + h - o, w, o),
+            rect(x, y + o, o, h - 2 * o),
+            rect(x + w - o, y + o, o, h - 2 * o),
+        ];
+        for (r, id) in sides.into_iter().zip(&overlay.ids[4..]) {
+            out.push(solid(id, r, accent));
+        }
+        // Dim around it: above, below, left, right.
+        let around = [
+            rect(0, 0, size.w, y),
+            rect(0, y + h, size.w, size.h - y - h),
+            rect(0, y, x, h),
+            rect(x + w, y, size.w - x - w, h),
+        ];
+        for (r, id) in around.into_iter().zip(&overlay.ids[..4]) {
+            if r.size.w > 0 && r.size.h > 0 {
+                out.push(solid(id, r, DIM));
             }
-        } else {
-            out.push(solid(&overlay.ids[0], rect(0, 0, size.w, size.h), DIM));
         }
     }
 }

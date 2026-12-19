@@ -43,7 +43,7 @@ impl SettingsPage {
             Self::Power => "Power",
             Self::Network => "Network",
             Self::Bluetooth => "Bluetooth",
-            Self::Wallpaper => "Wallpaper",
+            Self::Wallpaper => "Display",
             Self::Apps => "Default apps",
             Self::Input => "Keyboard, touchpad & mouse",
             Self::Workspaces => "Workspaces & windows",
@@ -118,7 +118,11 @@ pub fn settings_page(model: &Model, config: &Config, look: &Look, width: f32) ->
         }
         SettingsPage::Network => rows.push(network_panel(model, config, look)),
         SettingsPage::Bluetooth => rows.push(bluetooth_panel(model, config, look)),
-        SettingsPage::Wallpaper => wallpaper(model, config, look, width, &mut rows),
+        SettingsPage::Wallpaper => {
+            night_light(config, look, &mut rows);
+            section(look, &mut rows, "Wallpaper");
+            wallpaper(model, config, look, width, &mut rows);
+        }
         SettingsPage::Apps => default_apps(model, config, look, &mut rows),
         SettingsPage::Input => input(config, look, &mut rows),
         SettingsPage::Workspaces => workspaces(config, look, &mut rows),
@@ -996,4 +1000,96 @@ fn workspaces(config: &Config, look: &Look, rows: &mut Vec<Node<Msg>>) {
         ffm,
         set(&["general", "focus_follows_mouse"], Setting::Bool(!ffm)),
     ));
+}
+
+/// Fades offered for the night light, and what each writes.
+const NIGHT_FADES: [(&str, &str, u64); 4] = [
+    ("At once", "0", 0),
+    ("15 min", "15m", 15 * 60),
+    ("30 min", "30m", 30 * 60),
+    ("1 hour", "1h", 60 * 60),
+];
+
+fn night_light(config: &Config, look: &Look, rows: &mut Vec<Node<Msg>>) {
+    use meowm_config::{MIN_TEMPERATURE, NEUTRAL_TEMPERATURE};
+    let nl = &config.night_light;
+    section(look, rows, "Night light");
+    rows.push(toggle(
+        look,
+        7000,
+        "Night light",
+        Some("Warmer colors at night, easier on the eyes"),
+        nl.enable,
+        set(&["night_light", "enable"], Setting::Bool(!nl.enable)),
+    ));
+    let t = nl.temperature;
+    let step = 250;
+    rows.push(stepper(
+        look,
+        7010,
+        "Temperature",
+        Some("Lower is warmer; 6500 K changes nothing"),
+        format!("{t} K"),
+        (t > MIN_TEMPERATURE).then(|| {
+            set(
+                &["night_light", "temperature"],
+                Setting::Int(i64::from(t.saturating_sub(step).max(MIN_TEMPERATURE))),
+            )
+        }),
+        (t < NEUTRAL_TEMPERATURE).then(|| {
+            set(
+                &["night_light", "temperature"],
+                Setting::Int(i64::from((t + step).min(NEUTRAL_TEMPERATURE))),
+            )
+        }),
+    ));
+    match nl.location() {
+        Some((lat, lon)) => rows.push(note(
+            look,
+            &format!("From sunset to sunrise at {lat:.2}, {lon:.2} (latitude and longitude in meowm.toml)"),
+        )),
+        None => {
+            const START: &[&str] = &["night_light", "start"];
+            const END: &[&str] = &["night_light", "end"];
+            for (key, title, keys, time) in [
+                (7020, "Starts", START, nl.start),
+                (7030, "Ends", END, nl.end),
+            ] {
+                rows.push(stepper(
+                    look,
+                    key,
+                    title,
+                    None,
+                    time.to_string(),
+                    Some(set(keys, Setting::Str(time.add_minutes(-30).to_string()))),
+                    Some(set(keys, Setting::Str(time.add_minutes(30).to_string()))),
+                ));
+            }
+        }
+    }
+    let now = nl.transition.as_secs();
+    let mut options: Vec<(String, bool, Msg)> = NIGHT_FADES
+        .iter()
+        .map(|(label, value, secs)| {
+            (
+                (*label).to_owned(),
+                now == *secs,
+                set(
+                    &["night_light", "transition"],
+                    Setting::Str((*value).to_owned()),
+                ),
+            )
+        })
+        .collect();
+    // A fade set by hand that isn't offered.
+    if !NIGHT_FADES.iter().any(|(_, _, s)| *s == now) {
+        options.push((format!("{} min", now / 60), true, Msg::FocusField));
+    }
+    rows.push(labeled(
+        look,
+        "Fade",
+        Some("How long the change takes, at both ends of the night"),
+        Node::Space(0.0, 0.0),
+    ));
+    rows.push(choices(look, 7040, options));
 }

@@ -121,6 +121,8 @@ pub struct Meow {
     pub xdg_shell_state: XdgShellState,
     pub layer_shell_state: WlrLayerShellState,
     pub screencopy: crate::screencopy::ScreencopyState,
+    pub image_capture: crate::image_capture::ImageCaptureState,
+    pub night_light: crate::night_light::NightLightState,
     pub wlr_toplevels: crate::handlers::WlrToplevelState,
     pub output_management: crate::output_management::OutputManagementState,
     /// Output settings changed at runtime, by connector; they replace the
@@ -334,6 +336,8 @@ impl Meow {
             xdg_shell_state: XdgShellState::new::<State>(&dh),
             layer_shell_state: WlrLayerShellState::new_with_filter::<State, _>(&dh, is_privileged),
             screencopy: crate::screencopy::ScreencopyState::new(&dh),
+            image_capture: crate::image_capture::ImageCaptureState::new(&dh),
+            night_light: crate::night_light::NightLightState::new(),
             wlr_toplevels: crate::handlers::WlrToplevelState::new(&dh),
             output_management: crate::output_management::OutputManagementState::new(&dh),
             output_overrides: HashMap::new(),
@@ -464,6 +468,7 @@ impl Meow {
         self.lock_output_gone(output);
         self.output_management.dirty = true;
         self.screencopy_output_gone(output);
+        self.image_capture_output_gone(output);
     }
 
     /// Updates the layout after an output changed mode, scale or position.

@@ -318,8 +318,10 @@ impl State {
             .insert_idle(move |state| state.render_screencopies(&output));
     }
 
-    /// `output` drew a changed frame: frames waiting for damage can go.
+    /// `output` drew a changed frame: frames waiting for damage can go
+    /// (ext-image-copy-capture's too).
     pub fn screencopy_damaged(&mut self, output: &Output) {
+        self.image_capture_damaged(output);
         let mut any = false;
         for copy in &mut self.meow.screencopy.pending {
             if copy.info.output == *output && !copy.ready {
@@ -396,71 +398,102 @@ impl PendingCopy {
             return Err("the output changed mode".into());
         }
         let scale = output.current_scale().fractional_scale();
-        let mut tracker = OutputDamageTracker::new(mode.size, scale, output.current_transform());
         let elements = meow.render_elements(renderer, output, self.info.cursor);
+        draw_into_buffer(
+            renderer,
+            &self.buffer,
+            self.info.mode_size,
+            self.info.region,
+            scale,
+            output.current_transform(),
+            &elements,
+            clear,
+        )
+    }
+}
 
-        if let Ok(dmabuf) = get_dmabuf(&self.buffer) {
-            let mut dmabuf = dmabuf.clone();
-            let mut fb = renderer.bind(&mut dmabuf).map_err(|e| format!("{e:?}"))?;
-            let result = tracker
-                .render_output(renderer, &mut fb, 0, &elements, clear)
+/// Draws `elements` into a client's buffer of `size` pixels: a dmabuf the
+/// GPU draws into directly (always the whole of `size`), or shared memory
+/// that gets the part `region` of it. `scale` and `transform` place the
+/// elements as on an output.
+#[allow(clippy::too_many_arguments)]
+pub fn draw_into_buffer<R, E>(
+    renderer: &mut R,
+    buffer: &WlBuffer,
+    size: Size<i32, BufferCoords>,
+    region: Rectangle<i32, BufferCoords>,
+    scale: f64,
+    transform: smithay::utils::Transform,
+    elements: &[E],
+    clear: [f32; 4],
+) -> Result<(), String>
+where
+    R: crate::shaders::MeowRenderer + Offscreen<GlesTexture> + Bind<Dmabuf> + ExportMem,
+    R::TextureId: Clone + Send + 'static,
+    E: smithay::backend::renderer::element::RenderElement<R>,
+{
+    let mut tracker = OutputDamageTracker::new((size.w, size.h), scale, transform);
+
+    if let Ok(dmabuf) = get_dmabuf(buffer) {
+        let mut dmabuf = dmabuf.clone();
+        let mut fb = renderer.bind(&mut dmabuf).map_err(|e| format!("{e:?}"))?;
+        let result = tracker
+            .render_output(renderer, &mut fb, 0, elements, clear)
+            .map_err(|e| format!("{e:?}"))?;
+        // The client reads the buffer as soon as it hears back.
+        let _ = result.sync.wait();
+        return Ok(());
+    }
+
+    let mut texture: GlesTexture = renderer
+        .create_buffer(Fourcc::Abgr8888, size)
+        .map_err(|e| format!("{e:?}"))?;
+    let mut fb = renderer.bind(&mut texture).map_err(|e| format!("{e:?}"))?;
+    tracker
+        .render_output(renderer, &mut fb, 0, elements, clear)
+        .map_err(|e| format!("{e:?}"))?;
+
+    // Read back as the client's format, or as RGBA and swap if the
+    // driver can't convert.
+    let pixels = match renderer.copy_framebuffer(&fb, region, Fourcc::Xrgb8888) {
+        Ok(mapping) => renderer
+            .map_texture(&mapping)
+            .map_err(|e| format!("{e:?}"))?
+            .to_vec(),
+        Err(_) => {
+            let mapping = renderer
+                .copy_framebuffer(&fb, region, Fourcc::Abgr8888)
                 .map_err(|e| format!("{e:?}"))?;
-            // The client reads the buffer as soon as it hears back.
-            let _ = result.sync.wait();
-            return Ok(());
-        }
-
-        let mut texture: GlesTexture = renderer
-            .create_buffer(Fourcc::Abgr8888, self.info.mode_size)
-            .map_err(|e| format!("{e:?}"))?;
-        let mut fb = renderer.bind(&mut texture).map_err(|e| format!("{e:?}"))?;
-        tracker
-            .render_output(renderer, &mut fb, 0, &elements, clear)
-            .map_err(|e| format!("{e:?}"))?;
-
-        let region = self.info.region;
-        // Read back as the client's format, or as RGBA and swap if the
-        // driver can't convert.
-        let pixels = match renderer.copy_framebuffer(&fb, region, Fourcc::Xrgb8888) {
-            Ok(mapping) => renderer
+            let mut pixels = renderer
                 .map_texture(&mapping)
                 .map_err(|e| format!("{e:?}"))?
-                .to_vec(),
-            Err(_) => {
-                let mapping = renderer
-                    .copy_framebuffer(&fb, region, Fourcc::Abgr8888)
-                    .map_err(|e| format!("{e:?}"))?;
-                let mut pixels = renderer
-                    .map_texture(&mapping)
-                    .map_err(|e| format!("{e:?}"))?
-                    .to_vec();
-                for px in pixels.as_chunks_mut::<4>().0 {
-                    px.swap(0, 2);
-                }
-                pixels
+                .to_vec();
+            for px in pixels.as_chunks_mut::<4>().0 {
+                px.swap(0, 2);
             }
-        };
-
-        let row = region.size.w as usize * 4;
-        if pixels.len() < row * region.size.h as usize {
-            return Err("short read from the GPU".into());
+            pixels
         }
-        with_buffer_contents_mut(&self.buffer, |ptr, len, data| {
-            let (offset, stride) = (data.offset as usize, data.stride as usize);
-            for (y, src) in pixels
-                .chunks_exact(row)
-                .take(data.height as usize)
-                .enumerate()
-            {
-                let start = offset + y * stride;
-                if start + row > len {
-                    break;
-                }
-                // SAFETY: `start + row` is within the pool's mapping of
-                // `len` bytes, checked just above.
-                unsafe { std::ptr::copy_nonoverlapping(src.as_ptr(), ptr.add(start), row) };
-            }
-        })
-        .map_err(|e| format!("{e:?}"))
+    };
+
+    let row = region.size.w as usize * 4;
+    if pixels.len() < row * region.size.h as usize {
+        return Err("short read from the GPU".into());
     }
+    with_buffer_contents_mut(buffer, |ptr, len, data| {
+        let (offset, stride) = (data.offset as usize, data.stride as usize);
+        for (y, src) in pixels
+            .chunks_exact(row)
+            .take(data.height as usize)
+            .enumerate()
+        {
+            let start = offset + y * stride;
+            if start + row > len {
+                break;
+            }
+            // SAFETY: `start + row` is within the pool's mapping of
+            // `len` bytes, checked just above.
+            unsafe { std::ptr::copy_nonoverlapping(src.as_ptr(), ptr.add(start), row) };
+        }
+    })
+    .map_err(|e| format!("{e:?}"))
 }

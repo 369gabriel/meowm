@@ -57,6 +57,7 @@ impl CompositorHandler for State {
                     self.update_toplevel_handle(&window);
                 }
                 self.queue_redraw_for_window(&window);
+                self.image_capture_window_committed(&window);
                 return;
             }
 
@@ -79,6 +80,7 @@ impl CompositorHandler for State {
             if let Ok(root) = find_popup_root_surface(&popup) {
                 if let Some(window) = self.meow.window_for_surface(&root) {
                     self.queue_redraw_for_window(&window);
+                    self.image_capture_window_committed(&window);
                 } else if let Some(output) = self.meow.layer_output(&root) {
                     self.queue_redraw(&output);
                 }

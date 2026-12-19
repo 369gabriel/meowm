@@ -178,6 +178,19 @@ lock_before_sleep = false    # lock before suspend or lid close, so the
                              # computer wakes up locked
 dim_amount = 0.5             # how dark dimming makes the screens
 
+[night_light]
+# Warmer colors at night, easier on the eyes. Screenshots and screen
+# sharing aren't tinted. `meowm msg action night-light on|off|toggle|auto`
+# overrides the schedule until meowm restarts or this section changes.
+enable = false
+temperature = 4000           # kelvin at night: 6500 = no change, lower = warmer
+start = "20:00"              # when the night starts and ends, local time
+end = "07:00"
+transition = "30m"          # how long the change takes, at both ends
+# Follow sunset and sunrise instead of start and end:
+# latitude = 48.85
+# longitude = 2.35
+
 [xwayland]
 # X11 apps run through xwayland-satellite, started only when one opens.
 # Changing these needs a restart.

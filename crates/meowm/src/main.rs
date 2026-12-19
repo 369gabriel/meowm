@@ -12,11 +12,13 @@ mod cursor;
 mod drm_info;
 mod handlers;
 mod idle;
+mod image_capture;
 mod input;
 mod ipc;
 mod layout;
 mod lock;
 mod msg;
+mod night_light;
 mod osd;
 mod output;
 mod output_management;
@@ -347,6 +349,7 @@ fn run(config_path: Option<PathBuf>, kind: BackendKind, session: bool) -> anyhow
         );
     }
     state.apply_idle_config();
+    state.apply_night_light_config(false);
     state.cursor_woke();
     state.apply_shell_config();
     for cmd in state.meow.config.general.autostart.clone() {
@@ -354,6 +357,8 @@ fn run(config_path: Option<PathBuf>, kind: BackendKind, session: bool) -> anyhow
     }
 
     event_loop.run(None, &mut state, |state| state.refresh_and_flush())?;
+    // The monitors keep their gamma tables after meowm exits.
+    backend::reset_night_light(&mut state);
     info!("bye");
     Ok(())
 }

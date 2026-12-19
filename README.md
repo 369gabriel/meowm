@@ -149,7 +149,7 @@ file.
   description, keywords or command. Apps you open often come first
   (`[shell.launcher]`).
 - **Settings** (Mod+S, or `meowm-settings`): sound, power, network,
-  Bluetooth, wallpaper, default apps, keyboard, touchpad, mouse, workspaces
+  Bluetooth, night light, wallpaper, default apps, keyboard, touchpad, mouse, workspaces
   and windows. Changes are written into `meowm.toml`, keeping its comments,
   and apply at once.
 
@@ -164,6 +164,11 @@ use waybar or another layer-shell bar instead.
   brightnessctl.
 - Wallpaper (`[wallpaper]`, or per monitor in `[[output]]`): fill, fit,
   stretch, center or tile.
+- Night light (`[night_light]`, off by default): warmer colors from a set
+  time, or from sunset to sunrise at a `latitude` and `longitude`, fading
+  in and out. It changes the monitors' gamma, so screenshots and screen
+  sharing aren't tinted. `night-light toggle` (or `on`, `off`, `auto`)
+  overrides the schedule.
 - Screenshots of an area, a window, a monitor or all monitors, saved to
   `~/Pictures/Screenshots` and/or copied (`[screenshot]`). Picking an area
   freezes the screen: drag a rectangle, click a window or monitor, or press
@@ -291,12 +296,14 @@ is the other option, but it can't run alongside auto-cpufreq.
 
 Apps share the screen through xdg-desktop-portal with its wlr backend. When
 an app asks, meowm dims every monitor but the one under the pointer: click
-the one to share, or press Escape to cancel. Only whole monitors can be
-shared for now, not single windows.
+the one to share, or press Escape to cancel. If the app also accepts a
+window, press Tab to pick one instead. The window under the pointer is
+outlined; click it to share it. A shared window keeps updating while its
+workspace is hidden, and nothing that covers it shows up in the share.
 
 On NixOS the module sets this up. Elsewhere:
 
-1. Install xdg-desktop-portal-wlr.
+1. Install xdg-desktop-portal-wlr, 0.8 or later for sharing windows.
 2. Copy `resources/meowm-portals.conf` to `~/.config/xdg-desktop-portal/`.
 3. Copy `resources/xdg-desktop-portal-wlr.ini` to
    `~/.config/xdg-desktop-portal-wlr/meowm`. Without it the portal falls back

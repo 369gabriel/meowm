@@ -8,6 +8,7 @@ mod protocols;
 mod wlr_toplevel;
 mod xdg_shell;
 
+pub use protocols::toplevel_handle;
 pub use wlr_toplevel::WlrToplevelState;
 
 use std::os::fd::OwnedFd;

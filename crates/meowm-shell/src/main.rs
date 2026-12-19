@@ -147,6 +147,9 @@ pub struct App {
     settings: Option<SettingsWindow>,
     /// Fires when the next popup is due to go.
     popup_timer: Option<RegistrationToken>,
+    /// A slider's value, shown but not yet written to meowm.toml.
+    config_drag: Option<DraggedConfig>,
+    config_drag_timer: Option<RegistrationToken>,
     /// The pointer is on the popups: they stay.
     popups_hovered: bool,
     /// Launches, for ranking the launcher's results.
@@ -262,6 +265,8 @@ fn run() -> Result<(), String> {
         launcher: None,
         settings: None,
         popup_timer: None,
+        config_drag: None,
+        config_drag_timer: None,
         popups_hovered: false,
         history: History::load(),
         search: Search::default(),
@@ -304,6 +309,17 @@ fn run() -> Result<(), String> {
     }
 }
 
+/// A slider's change to meowm.toml, shown but not yet written.
+struct DraggedConfig {
+    /// The whole file, with the change.
+    text: String,
+    /// The last change, to skip repeats while dragging.
+    last: (&'static [&'static str], config_edit::Setting),
+}
+
+/// How long a slider rests before its value is written.
+const DRAG_WRITE_DELAY: Duration = Duration::from_millis(250);
+
 fn load_config(path: &std::path::Path) -> Option<Config> {
     match Config::load(path) {
         Ok(c) => Some(c),
@@ -340,11 +356,79 @@ impl App {
     }
 
     fn reload_config(&mut self) {
+        if self.config_drag.is_some() {
+            // A slider is being dragged: its value, not yet written, wins.
+            return;
+        }
         let Some(config) = load_config(&self.config_path) else {
             return;
         };
-        let old = std::mem::replace(&mut self.config, config);
         info!("config reloaded");
+        self.apply_config(config);
+    }
+
+    /// A slider moved: shows its value at once, and writes it into
+    /// meowm.toml once the dragging pauses.
+    fn drag_config(&mut self, keys: &'static [&'static str], setting: config_edit::Setting) {
+        if self
+            .config_drag
+            .as_ref()
+            .is_some_and(|d| d.last == (keys, setting.clone()))
+        {
+            return;
+        }
+        let base = match &self.config_drag {
+            Some(d) => Ok(d.text.clone()),
+            None => config_edit::read(&self.config_path),
+        };
+        let text = match base.and_then(|t| config_edit::set_in(&t, keys, &setting)) {
+            Ok(t) => t,
+            Err(err) => {
+                warn!("cannot change {}: {err}", keys.join("."));
+                return;
+            }
+        };
+        match Config::parse(&text) {
+            Ok(config) => self.apply_config(config),
+            Err(err) => {
+                warn!("cannot change {}: {}", keys.join("."), err.message);
+                return;
+            }
+        }
+        self.config_drag = Some(DraggedConfig {
+            text,
+            last: (keys, setting),
+        });
+        if let Some(timer) = self.config_drag_timer.take() {
+            self.handle.remove(timer);
+        }
+        self.config_drag_timer = self
+            .handle
+            .insert_source(Timer::from_duration(DRAG_WRITE_DELAY), |_, _, app| {
+                app.config_drag_timer = None;
+                app.write_dragged_config();
+                TimeoutAction::Drop
+            })
+            .ok();
+    }
+
+    /// Writes what a slider set, if it isn't written yet.
+    fn write_dragged_config(&mut self) {
+        if let Some(timer) = self.config_drag_timer.take() {
+            self.handle.remove(timer);
+        }
+        let Some(dragged) = self.config_drag.take() else {
+            return;
+        };
+        let (keys, setting) = &dragged.last;
+        match config_edit::write(&self.config_path, &dragged.text) {
+            Ok(()) => info!("{} set to {setting:?}", keys.join(".")),
+            Err(err) => warn!("cannot change {}: {err}", keys.join(".")),
+        }
+    }
+
+    fn apply_config(&mut self, config: Config) {
+        let old = std::mem::replace(&mut self.config, config);
         self.text.set_family(&self.config.shell.font);
         self.icon_settings();
         let (n_old, n_new) = (&old.shell.notifications, &self.config.shell.notifications);
@@ -1040,6 +1124,8 @@ impl App {
     /// Writes a setting into the config, and reads it back at once (meowm
     /// reloads it too, when it notices).
     fn set_config(&mut self, keys: &[&str], setting: &config_edit::Setting) {
+        // A slider's change goes first, or this would write over it.
+        self.write_dragged_config();
         match config_edit::set(&self.config_path, keys, setting) {
             Ok(()) => {
                 info!("{} set to {setting:?}", keys.join("."));
@@ -1902,6 +1988,10 @@ impl App {
                     self.services.send(Command::Bt(BtCommand::Scan(true)));
                 }
                 self.mark_dirty();
+                return;
+            }
+            Msg::DragConfig(keys, setting) => {
+                self.drag_config(keys, setting);
                 return;
             }
             Msg::SetConfig(keys, setting) => {

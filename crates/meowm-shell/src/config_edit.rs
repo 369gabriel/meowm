@@ -21,19 +21,29 @@ pub enum Setting {
 
 /// Sets `keys` (`["input", "touchpad", "tap"]`) in the config at `path`.
 pub fn set(path: &Path, keys: &[&str], setting: &Setting) -> Result<(), String> {
-    let text = match std::fs::read_to_string(path) {
-        Ok(t) => t,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
-        Err(e) => return Err(format!("cannot read {}: {e}", path.display())),
-    };
+    let text = read(path)?;
     let new = set_in(&text, keys, setting)?;
     if new == text {
         return Ok(());
     }
+    write(path, &new)
+}
+
+/// The config at `path` as text (empty when there is none yet).
+pub fn read(path: &Path) -> Result<String, String> {
+    match std::fs::read_to_string(path) {
+        Ok(t) => Ok(t),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
+        Err(e) => Err(format!("cannot read {}: {e}", path.display())),
+    }
+}
+
+/// Replaces the config at `path` with `text`.
+pub fn write(path: &Path, text: &str) -> Result<(), String> {
     // A symlink into someone's dotfiles stays one: the file it points to
     // is the one replaced.
     let target = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_owned());
-    write_atomically(&target, new.as_bytes())
+    write_atomically(&target, text.as_bytes())
         .map_err(|e| format!("cannot write {}: {e}", target.display()))
 }
 

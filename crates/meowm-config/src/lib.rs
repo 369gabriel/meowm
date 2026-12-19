@@ -39,7 +39,7 @@ pub use input::{
     ScrollMethod, SendEvents,
 };
 pub use meowm_ipc::{Action, LayoutKind};
-pub use night_light::{ClockTime, MIN_TEMPERATURE, NEUTRAL_TEMPERATURE, NightLight};
+pub use night_light::{ClockTime, MIN_TEMPERATURE, NEUTRAL_TEMPERATURE, NightLight, Schedule};
 pub use output::{
     LidClose, ModeInfo, ModeSpec, Modeline, OutputConfig, OutputId, OutputSettings, Outputs,
     Profile, Side, Transform, Vrr, WorkspacePin, name_matches,

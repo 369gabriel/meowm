@@ -2,10 +2,11 @@
 //! table, so it costs no drawing and screenshots and screen sharing stay
 //! untinted.
 //!
-//! The temperature follows `[night_light]`'s clock times, or sunset and
-//! sunrise at its latitude and longitude, fading over `transition` at both
-//! ends of the night. The `night-light` action overrides it (`on`, `off`,
-//! `toggle`) until `auto`, a restart, or a change to the section.
+//! `[night_light]`'s switch turns it on: all the time, or on a schedule
+//! (clock times, or sunset to sunrise at its latitude and longitude),
+//! fading over `transition` at both ends of the night. The `night-light`
+//! action overrides it (`on`, `off`, `toggle`) until `auto`, a restart, or a
+//! change to the section.
 //!
 //! The color of a temperature: a point on the daylight locus (above
 //! 4000 K) or the Planckian locus (below), blended between 2500 and
@@ -17,7 +18,7 @@ use calloop::{
     RegistrationToken,
     timer::{TimeoutAction, Timer},
 };
-use meowm_config::{NEUTRAL_TEMPERATURE, NightLight};
+use meowm_config::{NEUTRAL_TEMPERATURE, NightLight, Schedule};
 use meowm_ipc::NightLightMode;
 use tracing::info;
 
@@ -163,12 +164,14 @@ enum Night {
 
 /// The temperature `config` asks for at `now`.
 pub fn scheduled_temperature(config: &NightLight, now: &LocalTime) -> u32 {
-    let night = match config.location() {
-        Some((lat, lon)) => sun_night(lat, lon, now),
-        None => Night::Between {
-            start: f64::from(config.start.minutes),
-            end: f64::from(config.end.minutes),
-        },
+    let times = Night::Between {
+        start: f64::from(config.start.minutes),
+        end: f64::from(config.end.minutes),
+    };
+    let night = match (config.schedule, config.location()) {
+        (Schedule::Always, _) => return config.temperature,
+        (Schedule::Sun, Some((lat, lon))) => sun_night(lat, lon, now),
+        (Schedule::Sun, None) | (Schedule::Times, _) => times,
     };
     let amount = night_amount(night, now.minutes, config.transition.as_secs_f64() / 60.0);
     let day = f64::from(NEUTRAL_TEMPERATURE);
@@ -406,6 +409,7 @@ mod tests {
         let config = NightLight {
             enable: true,
             temperature: 3500,
+            schedule: Schedule::Times,
             transition: Duration::ZERO,
             ..Default::default()
         };
@@ -421,5 +425,18 @@ mod tests {
             ..config
         };
         assert_eq!(scheduled_temperature(&fading, &time(20.5)), 5000);
+        // Switched on with no schedule: warm at noon too.
+        let always = NightLight {
+            schedule: Schedule::Always,
+            ..config
+        };
+        assert_eq!(scheduled_temperature(&always, &time(12.0)), 3500);
+        // The sun without a location: the clock times.
+        let sun = NightLight {
+            schedule: Schedule::Sun,
+            ..config
+        };
+        assert_eq!(scheduled_temperature(&sun, &time(12.0)), 6500);
+        assert_eq!(scheduled_temperature(&sun, &time(22.0)), 3500);
     }
 }

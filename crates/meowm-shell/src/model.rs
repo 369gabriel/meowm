@@ -57,6 +57,9 @@ pub enum Msg {
     RemoveWallpaperFolder(std::path::PathBuf),
     /// Writes a value into meowm.toml (by its path of keys).
     SetConfig(&'static [&'static str], crate::config_edit::Setting),
+    /// Like `SetConfig`, for sliders: shown at once, written to meowm.toml
+    /// once the dragging pauses.
+    DragConfig(&'static [&'static str], crate::config_edit::Setting),
     /// Makes an app (by desktop file ID) open a kind of file or link.
     SetDefaultApp(crate::default_apps::Kind, String),
     Workspace {

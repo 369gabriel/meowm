@@ -5,7 +5,7 @@ use std::{rc::Rc, time::Duration};
 
 use meowm_config::{AccelProfile, Config, SwipeAxis, WallpaperMode};
 use meowm_ipc::LayoutKind;
-use meowm_ui::{Align, Button, Icon, Node, Stack, Toggle};
+use meowm_ui::{Align, Button, Icon, Node, Slider, Stack, Toggle};
 
 use super::{
     Look,
@@ -326,22 +326,15 @@ fn sound(model: &Model, look: &Look, rows: &mut Vec<Node<Msg>>) {
     }
 }
 
-/// The idle steps and the choices offered for each.
+/// The idle steps.
 const IDLE_STEPS: [(&str, &[&str], &str); 4] = [
     ("Dim the screen", &["idle", "dim"], "dim"),
     ("Lock", &["idle", "lock"], "lock"),
     ("Turn the screen off", &["idle", "screen_off"], "screen_off"),
     ("Suspend", &["idle", "suspend"], "suspend"),
 ];
-const IDLE_CHOICES: [(&str, Option<u64>); 7] = [
-    ("Never", None),
-    ("1 min", Some(60)),
-    ("5 min", Some(300)),
-    ("10 min", Some(600)),
-    ("15 min", Some(900)),
-    ("30 min", Some(1800)),
-    ("1 h", Some(3600)),
-];
+/// Where an idle slider stops, in minutes; past the last one is never.
+const IDLE_STOPS: [u64; 14] = [1, 2, 3, 5, 10, 15, 20, 30, 45, 60, 90, 120, 180, 240];
 
 fn idle(config: &Config, look: &Look, rows: &mut Vec<Node<Msg>>) {
     section(look, rows, "When idle");
@@ -358,28 +351,60 @@ fn idle(config: &Config, look: &Look, rows: &mut Vec<Node<Msg>>) {
             _ => i.suspend,
         }
     };
+    // The stops, then "Never" at the far right.
+    let last = IDLE_STOPS.len() as f32;
     for (n, (title, keys, field)) in IDLE_STEPS.into_iter().enumerate() {
         let now = current(field).map(|d| d.as_secs());
-        let mut options: Vec<(String, bool, Msg)> = IDLE_CHOICES
-            .iter()
-            .map(|(label, secs)| {
-                let value = match secs {
-                    None => Setting::Unset,
-                    Some(s) if s % 3600 == 0 => Setting::Str(format!("{}h", s / 3600)),
-                    Some(s) => Setting::Str(format!("{}m", s / 60)),
+        let (shown, at) = match now {
+            None => ("Never".to_owned(), 1.0),
+            Some(s) => {
+                // A time set by hand sits at the nearest stop.
+                let i = IDLE_STOPS
+                    .iter()
+                    .enumerate()
+                    .min_by_key(|(_, m)| (*m * 60).abs_diff(s))
+                    .map_or(0, |(i, _)| i);
+                let shown = if s % 60 == 0 {
+                    minutes_label(s / 60)
+                } else {
+                    format!("{s} s")
                 };
-                ((*label).to_owned(), now == *secs, set(keys, value))
-            })
-            .collect();
-        // A time set by hand that isn't offered.
-        if let Some(s) = now
-            && !IDLE_CHOICES.iter().any(|(_, c)| *c == Some(s))
-        {
-            options.push((format!("{s} s"), true, Msg::FocusField));
-        }
-        rows.push(labeled(look, title, None, Node::Space(0.0, 0.0)));
-        rows.push(choices(look, 5000 + n as u64 * 20, options));
+                (shown, i as f32 / last)
+            }
+        };
+        rows.push(slider_row(
+            look,
+            5000 + n as u64 * 20,
+            title,
+            None,
+            shown,
+            at,
+            move |f| {
+                let i = (f * last).round() as usize;
+                let value = match IDLE_STOPS.get(i) {
+                    None => Setting::Unset,
+                    Some(m) if m % 60 == 0 => Setting::Str(format!("{}h", m / 60)),
+                    Some(m) if *m > 60 => Setting::Str(format!("{}h{}m", m / 60, m % 60)),
+                    Some(m) => Setting::Str(format!("{m}m")),
+                };
+                Msg::DragConfig(keys, value)
+            },
+        ));
     }
+    let amount = config.idle.dim_amount;
+    rows.push(slider_row(
+        look,
+        5090,
+        "How dark dimming gets",
+        None,
+        format!("{}%", (amount * 100.0).round()),
+        amount as f32,
+        |f| {
+            // In steps of 5%, never all black.
+            let v = (f64::from(f) * 20.0).round().clamp(1.0, 19.0) / 20.0;
+            Msg::DragConfig(&["idle", "dim_amount"], Setting::Float(v))
+        },
+    ));
     rows.push(toggle(
         look,
         5100,
@@ -1001,95 +1026,179 @@ fn workspaces(config: &Config, look: &Look, rows: &mut Vec<Node<Msg>>) {
         set(&["general", "focus_follows_mouse"], Setting::Bool(!ffm)),
     ));
 }
-
-/// Fades offered for the night light, and what each writes.
-const NIGHT_FADES: [(&str, &str, u64); 4] = [
-    ("At once", "0", 0),
-    ("15 min", "15m", 15 * 60),
-    ("30 min", "30m", 30 * 60),
-    ("1 hour", "1h", 60 * 60),
-];
+/// The warmth slider's range, in kelvin: from no change to very warm.
+const WARMEST_ON_SLIDER: u32 = 1500;
 
 fn night_light(config: &Config, look: &Look, rows: &mut Vec<Node<Msg>>) {
-    use meowm_config::{MIN_TEMPERATURE, NEUTRAL_TEMPERATURE};
+    use meowm_config::{NEUTRAL_TEMPERATURE, Schedule};
     let nl = &config.night_light;
     section(look, rows, "Night light");
     rows.push(toggle(
         look,
         7000,
         "Night light",
-        Some("Warmer colors at night, easier on the eyes"),
+        Some("Warmer colors, easier on the eyes at night"),
         nl.enable,
         set(&["night_light", "enable"], Setting::Bool(!nl.enable)),
     ));
-    let t = nl.temperature;
-    let step = 250;
-    rows.push(stepper(
+
+    // Right is warmer: 0 is no change.
+    let span = f64::from(NEUTRAL_TEMPERATURE - WARMEST_ON_SLIDER);
+    let warmth = f64::from(NEUTRAL_TEMPERATURE.saturating_sub(nl.temperature)) / span;
+    rows.push(slider_row(
         look,
         7010,
-        "Temperature",
-        Some("Lower is warmer; 6500 K changes nothing"),
-        format!("{t} K"),
-        (t > MIN_TEMPERATURE).then(|| {
-            set(
-                &["night_light", "temperature"],
-                Setting::Int(i64::from(t.saturating_sub(step).max(MIN_TEMPERATURE))),
-            )
-        }),
-        (t < NEUTRAL_TEMPERATURE).then(|| {
-            set(
-                &["night_light", "temperature"],
-                Setting::Int(i64::from((t + step).min(NEUTRAL_TEMPERATURE))),
-            )
-        }),
+        "Warmth",
+        None,
+        format!("{} K", nl.temperature),
+        warmth as f32,
+        move |f| {
+            let k = f64::from(NEUTRAL_TEMPERATURE) - f64::from(f) * span;
+            // In steps of 100 K.
+            let k = ((k / 100.0).round() * 100.0) as i64;
+            Msg::DragConfig(&["night_light", "temperature"], Setting::Int(k))
+        },
     ));
-    match nl.location() {
-        Some((lat, lon)) => rows.push(note(
-            look,
-            &format!("From sunset to sunrise at {lat:.2}, {lon:.2} (latitude and longitude in meowm.toml)"),
-        )),
-        None => {
-            const START: &[&str] = &["night_light", "start"];
-            const END: &[&str] = &["night_light", "end"];
-            for (key, title, keys, time) in [
-                (7020, "Starts", START, nl.start),
-                (7030, "Ends", END, nl.end),
-            ] {
-                rows.push(stepper(
-                    look,
-                    key,
-                    title,
-                    None,
-                    time.to_string(),
-                    Some(set(keys, Setting::Str(time.add_minutes(-30).to_string()))),
-                    Some(set(keys, Setting::Str(time.add_minutes(30).to_string()))),
-                ));
-            }
-        }
-    }
-    let now = nl.transition.as_secs();
-    let mut options: Vec<(String, bool, Msg)> = NIGHT_FADES
-        .iter()
-        .map(|(label, value, secs)| {
-            (
-                (*label).to_owned(),
-                now == *secs,
-                set(
-                    &["night_light", "transition"],
-                    Setting::Str((*value).to_owned()),
-                ),
-            )
-        })
-        .collect();
-    // A fade set by hand that isn't offered.
-    if !NIGHT_FADES.iter().any(|(_, _, s)| *s == now) {
-        options.push((format!("{} min", now / 60), true, Msg::FocusField));
-    }
-    rows.push(labeled(
+
+    let schedule = |s: Schedule| {
+        set(
+            &["night_light", "schedule"],
+            Setting::Str(s.as_str().into()),
+        )
+    };
+    rows.push(labeled(look, "When", None, Node::Space(0.0, 0.0)));
+    rows.push(choices(
         look,
+        7020,
+        vec![
+            (
+                "Always".into(),
+                nl.schedule == Schedule::Always,
+                schedule(Schedule::Always),
+            ),
+            (
+                "Set hours".into(),
+                nl.schedule == Schedule::Times,
+                schedule(Schedule::Times),
+            ),
+            (
+                "Sunset to sunrise".into(),
+                nl.schedule == Schedule::Sun,
+                schedule(Schedule::Sun),
+            ),
+        ],
+    ));
+    let hours = match (nl.schedule, nl.location()) {
+        (Schedule::Always, _) => return,
+        (Schedule::Times, _) => true,
+        (Schedule::Sun, Some((lat, lon))) => {
+            rows.push(note(
+                look,
+                &format!("At latitude {lat:.2}, longitude {lon:.2}"),
+            ));
+            false
+        }
+        (Schedule::Sun, None) => {
+            rows.push(note(
+                look,
+                "Set latitude and longitude under [night_light] in meowm.toml; \
+                 until then, these hours are used",
+            ));
+            true
+        }
+    };
+    if hours {
+        rows.push(time_slider(look, 7030, "Starts", "start", nl.start));
+        rows.push(time_slider(look, 7040, "Ends", "end", nl.end));
+    }
+    let fade = nl.transition.as_secs() / 60;
+    rows.push(slider_row(
+        look,
+        7050,
         "Fade",
         Some("How long the change takes, at both ends of the night"),
-        Node::Space(0.0, 0.0),
+        if fade == 0 {
+            "At once".into()
+        } else {
+            minutes_label(fade)
+        },
+        fade as f32 / MAX_FADE_MINUTES as f32,
+        |f| {
+            // In steps of 5 minutes.
+            let m = ((f * MAX_FADE_MINUTES as f32 / 5.0).round() * 5.0) as u64;
+            let value = if m == 0 { "0".into() } else { format!("{m}m") };
+            Msg::DragConfig(&["night_light", "transition"], Setting::Str(value))
+        },
     ));
-    rows.push(choices(look, 7040, options));
+}
+
+const MAX_FADE_MINUTES: u64 = 120;
+
+/// A time of day on a slider, in steps of 15 minutes.
+fn time_slider(
+    look: &Look,
+    key: u64,
+    title: &str,
+    field: &str,
+    time: meowm_config::ClockTime,
+) -> Node<Msg> {
+    const DAY: f32 = 24.0 * 60.0;
+    let keys: &'static [&'static str] = if field == "start" {
+        &["night_light", "start"]
+    } else {
+        &["night_light", "end"]
+    };
+    slider_row(
+        look,
+        key,
+        title,
+        None,
+        time.to_string(),
+        f32::from(time.minutes) / (DAY - 15.0),
+        move |f| {
+            let m = ((f * (DAY - 15.0) / 15.0).round() * 15.0) as u16;
+            let t = meowm_config::ClockTime::new(m / 60, m % 60);
+            Msg::DragConfig(keys, Setting::Str(t.to_string()))
+        },
+    )
+}
+
+/// A title over a slider and the value it shows.
+fn slider_row(
+    look: &Look,
+    key: u64,
+    title: &str,
+    subtitle: Option<&str>,
+    shown: String,
+    value: f32,
+    on_change: impl Fn(f32) -> Msg + 'static,
+) -> Node<Msg> {
+    let slider = Node::Slider(Slider {
+        value: value.clamp(0.0, 1.0),
+        key,
+        on_change: Rc::new(on_change),
+        accent: look.accent,
+        track: look.surface,
+        min_width: 160.0,
+    });
+    // A fixed width, so the slider doesn't move as the value changes.
+    let mut label = Button::new(Node::label(shown, look.style(look.fg, true)), key + 1);
+    label.padding = (0.0, 0.0);
+    label.min_width = 84.0;
+    Node::column(
+        vec![
+            labeled(look, title, subtitle, Node::Space(0.0, 0.0)),
+            Node::row(vec![slider, Node::button(label)], 12.0),
+        ],
+        6.0,
+    )
+}
+
+/// "45 min", "1 h", "1 h 30 min".
+fn minutes_label(m: u64) -> String {
+    match (m / 60, m % 60) {
+        (0, m) => format!("{m} min"),
+        (h, 0) => format!("{h} h"),
+        (h, m) => format!("{h} h {m} min"),
+    }
 }

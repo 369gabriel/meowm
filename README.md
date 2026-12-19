@@ -164,11 +164,11 @@ use waybar or another layer-shell bar instead.
   brightnessctl.
 - Wallpaper (`[wallpaper]`, or per monitor in `[[output]]`): fill, fit,
   stretch, center or tile.
-- Night light (`[night_light]`, off by default): warmer colors from a set
-  time, or from sunset to sunrise at a `latitude` and `longitude`, fading
-  in and out. It changes the monitors' gamma, so screenshots and screen
-  sharing aren't tinted. `night-light toggle` (or `on`, `off`, `auto`)
-  overrides the schedule.
+- Night light (`[night_light]`, off by default): a switch for warmer
+  colors, on all the time or on a schedule (set hours, or sunset to
+  sunrise at a `latitude` and `longitude`), fading in and out. It changes
+  the monitors' gamma, so screenshots and screen sharing aren't tinted.
+  `night-light toggle` (or `on`, `off`, `auto`) overrides it.
 - Screenshots of an area, a window, a monitor or all monitors, saved to
   `~/Pictures/Screenshots` and/or copied (`[screenshot]`). Picking an area
   freezes the screen: drag a rectangle, click a window or monitor, or press

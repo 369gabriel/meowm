@@ -12,22 +12,50 @@ pub const MIN_TEMPERATURE: u32 = 1000;
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct NightLight {
+    /// The switch: on, the screens are warmer (all the time, or as
+    /// `schedule` says).
     pub enable: bool,
-    /// The color temperature at night, in kelvin: 6500 is no change, lower
-    /// is warmer.
+    /// The color temperature, in kelvin: 6500 is no change, lower is
+    /// warmer.
     #[serde(deserialize_with = "temperature")]
     pub temperature: u32,
-    /// When the night starts and ends, local time. Unused when `latitude`
-    /// and `longitude` are set: then it follows sunset and sunrise.
+    pub schedule: Schedule,
+    /// When the night starts and ends, local time, for `schedule =
+    /// "times"`.
     pub start: ClockTime,
     pub end: ClockTime,
+    /// Where you are, for `schedule = "sun"`.
     #[serde(deserialize_with = "latitude")]
     pub latitude: Option<f64>,
     #[serde(deserialize_with = "longitude")]
     pub longitude: Option<f64>,
-    /// How long the change takes, at both ends of the night.
+    /// How long the change takes, at both ends of a scheduled night.
     #[serde(deserialize_with = "transition")]
     pub transition: Duration,
+}
+
+/// When the night light is on, while switched on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Schedule {
+    /// All the time.
+    #[default]
+    Always,
+    /// From `start` to `end`.
+    Times,
+    /// From sunset to sunrise at `latitude` and `longitude` (without them,
+    /// from `start` to `end`).
+    Sun,
+}
+
+impl Schedule {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Always => "always",
+            Self::Times => "times",
+            Self::Sun => "sun",
+        }
+    }
 }
 
 impl Default for NightLight {
@@ -35,6 +63,7 @@ impl Default for NightLight {
         Self {
             enable: false,
             temperature: 4000,
+            schedule: Schedule::Always,
             start: ClockTime::new(20, 0),
             end: ClockTime::new(7, 0),
             latitude: None,
@@ -170,12 +199,15 @@ mod tests {
     #[test]
     fn settings_parse_and_check() {
         let n = parse(
-            "enable = true\ntemperature = 3500\nstart = \"21:00\"\ntransition = \"0\"\n\
+            "enable = true\ntemperature = 3500\nschedule = \"sun\"\nstart = \"21:00\"\ntransition = \"0\"\n\
              latitude = 48.85\nlongitude = 2.35",
         )
         .unwrap();
         assert!(n.enable);
         assert_eq!(n.temperature, 3500);
+        assert_eq!(n.schedule, Schedule::Sun);
+        assert_eq!(parse("").unwrap().schedule, Schedule::Always);
+        assert!(parse("schedule = \"sometimes\"").is_err());
         assert_eq!(n.start, ClockTime::new(21, 0));
         assert_eq!(n.end, ClockTime::new(7, 0));
         assert_eq!(n.transition, Duration::ZERO);

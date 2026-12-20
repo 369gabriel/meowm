@@ -24,6 +24,11 @@ pub struct Outputs {
     /// drawing them. Off by default: on some GPUs (AMD especially) games
     /// flicker with it.
     pub overlay_planes: bool,
+    /// Let the display hardware show a fullscreen window's own buffer
+    /// instead of meowm drawing it. Off by default: on AMD (seen on a
+    /// Radeon 680M) switching to it as a fullscreen game regains focus has
+    /// frozen the whole machine.
+    pub fullscreen_scanout: bool,
 }
 
 impl Default for Outputs {
@@ -33,6 +38,7 @@ impl Default for Outputs {
             lid_close: LidClose::DisableInternal,
             focus_at_startup: None,
             overlay_planes: false,
+            fullscreen_scanout: false,
         }
     }
 }

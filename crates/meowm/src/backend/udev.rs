@@ -1594,12 +1594,17 @@ fn render(state: &mut State, output: &Output) {
         // Overlay planes make games flicker on some GPUs (AMD's cursor is
         // drawn with the plane under it, and frames the driver rejects fall
         // back to drawing, so the picture keeps switching between the two).
-        // A fullscreen window can still go straight to the primary plane.
-        let flags = if meow.config.outputs.overlay_planes {
-            FrameFlags::DEFAULT
-        } else {
-            FrameFlags::DEFAULT & !FrameFlags::ALLOW_OVERLAY_PLANE_SCANOUT
-        };
+        // Showing a fullscreen window's buffer on the primary plane is off
+        // too: on AMD the switch to it, as a fullscreen game regained focus,
+        // has frozen the whole machine with nothing in the logs.
+        let mut flags = FrameFlags::DEFAULT;
+        if !meow.config.outputs.overlay_planes {
+            flags &= !FrameFlags::ALLOW_OVERLAY_PLANE_SCANOUT;
+        }
+        if !meow.config.outputs.fullscreen_scanout {
+            flags &= !(FrameFlags::ALLOW_PRIMARY_PLANE_SCANOUT
+                | FrameFlags::ALLOW_PRIMARY_PLANE_SCANOUT_ANY);
+        }
         let started = Instant::now();
         let mirror = surface.mirror.is_some();
         let result = if let Some(source) = &surface.mirror {

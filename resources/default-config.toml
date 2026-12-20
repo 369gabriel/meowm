@@ -441,6 +441,10 @@ sensitivity = 1.0        # how far they move per finger distance
 #                                   # windows itself instead of meowm drawing
 #                                   # them (less work, but games flicker on
 #                                   # some GPUs, AMD especially)
+# fullscreen_scanout = false        # true: the display hardware may show a
+#                                   # fullscreen window itself (less work,
+#                                   # but on AMD it has frozen the machine
+#                                   # as a fullscreen game got focus back)
 #
 # [[output]]
 # name = "Dell Inc. DELL U2723QE ABC1234"

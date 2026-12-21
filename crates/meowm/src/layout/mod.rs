@@ -1064,7 +1064,8 @@ impl<W: LayoutElement> Layout<W> {
     }
 
     /// Moves a floating window to `global` (interactive move or resize). A
-    /// window dropped on another monitor moves there.
+    /// window dragged onto another monitor, or held while the workspace
+    /// switches, joins the workspace shown under it.
     pub fn set_float_geometry(&mut self, w: &W, global: Rect) {
         let Some((m, wsi)) = self.find(w) else {
             return;
@@ -1080,7 +1081,7 @@ impl<W: LayoutElement> Layout<W> {
             global.loc.y + global.size.h / 2,
         ));
         let target = self.monitor_index_at(center.to_f64()).unwrap_or(m);
-        if target == m {
+        if target == m && self.monitors[m].active == wsi {
             let geo = self.monitors[m].geometry;
             self.monitors[m].workspaces[wsi].set_float_rect(w, global, geo);
         } else {

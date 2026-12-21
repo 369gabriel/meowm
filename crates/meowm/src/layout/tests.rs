@@ -398,6 +398,28 @@ fn dragging_floating_window_across_monitors() {
 }
 
 #[test]
+fn dragged_floating_window_follows_a_workspace_switch() {
+    let mut l = one_monitor();
+    l.add_window(
+        Win(1),
+        AddOptions {
+            floating: true,
+            focus: true,
+            size: Some((200, 100).into()),
+            ..Default::default()
+        },
+    );
+    l.set_float_geometry(&Win(1), rect(50, 60, 200, 100));
+    // Switched mid-drag: the next move brings it along.
+    l.switch_workspace(WorkspaceTarget::Index(3));
+    l.set_float_geometry(&Win(1), rect(70, 80, 200, 100));
+    assert_eq!(l.find(&Win(1)), Some((0, 2)));
+    assert_eq!(geo(&l, 1), rect(70, 80, 200, 100));
+    assert!(l.is_visible(&Win(1)));
+    assert_eq!(l.focused(), Some(&Win(1)));
+}
+
+#[test]
 fn move_workspace_to_monitor() {
     let mut l = two_monitors();
     add(&mut l, 1);

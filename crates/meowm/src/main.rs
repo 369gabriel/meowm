@@ -34,6 +34,7 @@ mod shell;
 mod spawn;
 mod state;
 mod wallpaper;
+mod watchdog;
 mod xwayland;
 
 use std::{fs::File, path::PathBuf, process::ExitCode, sync::Arc};
@@ -115,6 +116,9 @@ fn main() -> ExitCode {
     let log_file = (cli.command.is_none() && pick_backend(cli.backend) == BackendKind::Udev)
         .then(open_log_file)
         .flatten();
+    if let Some(file) = log_file.as_ref().and_then(|(_, f)| f.try_clone().ok()) {
+        watchdog::set_log_file(file);
+    }
     init_logging(log_file);
 
     match cli.command {
@@ -356,6 +360,9 @@ fn run(config_path: Option<PathBuf>, kind: BackendKind, session: bool) -> anyhow
         spawn::spawn(vec!["sh".into(), "-c".into(), cmd], &state.meow);
     }
 
+    if kind == BackendKind::Udev {
+        watchdog::start(&event_loop.handle());
+    }
     event_loop.run(None, &mut state, |state| state.refresh_and_flush())?;
     // The monitors keep their gamma tables after meowm exits.
     backend::reset_night_light(&mut state);

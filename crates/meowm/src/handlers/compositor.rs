@@ -3,18 +3,21 @@ use smithay::{
     delegate_compositor, delegate_shm,
     desktop::{PopupKind, Window, find_popup_root_surface},
     reexports::{
+        calloop::Interest,
         wayland_protocols::xdg::shell::server::xdg_toplevel,
         wayland_server::{
-            Client,
+            Client, Resource,
             protocol::{wl_buffer::WlBuffer, wl_surface::WlSurface},
         },
     },
     wayland::{
         buffer::BufferHandler,
         compositor::{
-            CompositorClientState, CompositorHandler, CompositorState, get_parent,
-            is_sync_subsurface,
+            BufferAssignment, CompositorClientState, CompositorHandler, CompositorState,
+            SurfaceAttributes, add_blocker, add_pre_commit_hook, get_parent, is_sync_subsurface,
+            with_states,
         },
+        dmabuf::get_dmabuf,
         shm::{ShmHandler, ShmState},
     },
 };
@@ -34,6 +37,49 @@ impl CompositorHandler for State {
             .get_data::<ClientState>()
             .expect("every client has ClientState")
             .compositor_state
+    }
+
+    fn new_surface(&mut self, surface: &WlSurface) {
+        // Hold a commit back until the GPU has finished drawing its buffer.
+        // Drawn before that, meowm's own frame would wait on the GPU behind
+        // the client's, and a client whose frame takes long (or never ends)
+        // would freeze the whole monitor instead of just its window.
+        add_pre_commit_hook::<Self, _>(surface, |state, _, surface| {
+            let dmabuf = with_states(surface, |states| {
+                match &states
+                    .cached_state
+                    .get::<SurfaceAttributes>()
+                    .pending()
+                    .buffer
+                {
+                    Some(BufferAssignment::NewBuffer(buffer)) => get_dmabuf(buffer).ok().cloned(),
+                    _ => None,
+                }
+            });
+            let Some(dmabuf) = dmabuf else {
+                return;
+            };
+            // Already finished: nothing to wait for.
+            let Ok((blocker, source)) = dmabuf.generate_blocker(Interest::READ) else {
+                return;
+            };
+            let Some(client) = surface.client() else {
+                return;
+            };
+            let inserted = state
+                .meow
+                .loop_handle
+                .insert_source(source, move |_, _, state| {
+                    let dh = state.meow.display_handle.clone();
+                    state
+                        .client_compositor_state(&client)
+                        .blocker_cleared(state, &dh);
+                    Ok(())
+                });
+            if inserted.is_ok() {
+                add_blocker(surface, blocker);
+            }
+        });
     }
 
     fn commit(&mut self, surface: &WlSurface) {

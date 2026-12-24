@@ -631,7 +631,75 @@ pub fn start(state: &mut State) -> anyhow::Result<()> {
     apply_outputs(state);
     // The first frames, without waiting for the first event.
     redraw_queued(state);
+
+    let _ = state.meow.loop_handle.insert_source(
+        Timer::from_duration(FLIP_CHECK_INTERVAL),
+        |_, _, state| {
+            recover_lost_flips(state);
+            TimeoutAction::ToDuration(FLIP_CHECK_INTERVAL)
+        },
+    );
     Ok(())
+}
+
+/// How often to look for frames that never reached the screen.
+const FLIP_CHECK_INTERVAL: Duration = Duration::from_millis(500);
+/// How long a queued frame may take to reach the screen before meowm stops
+/// waiting for its vblank. Even a slow frame takes a few refreshes.
+const FLIP_TIMEOUT: Duration = Duration::from_secs(1);
+
+/// A monitor draws again only once the vblank of its last frame arrives. If
+/// that event never comes, the picture freezes for good while everything
+/// else (input, sound) keeps going, as seen on a Radeon 680M with a game
+/// running. Give up on such a frame and draw the next one.
+///
+/// This doesn't reset the display state: smithay's next commit would then
+/// be a blocking modeset, which would hang meowm itself if the kernel is
+/// stuck. A normal flip doesn't block: it shows a picture if only the event
+/// got lost, and fails with EBUSY (logged) if the driver is still busy.
+fn recover_lost_flips(state: &mut State) {
+    let Some(b) = udev(state) else {
+        return;
+    };
+    if !b.session.is_active() || b.monitors_off {
+        return;
+    }
+    let mut lost = Vec::new();
+    for dev in b.devices.values_mut() {
+        for surface in dev.surfaces.values_mut() {
+            if !matches!(surface.redraw, RedrawState::WaitingForVBlank { .. }) {
+                continue;
+            }
+            let Some(queued) = surface.stats.queued_at else {
+                continue;
+            };
+            let waited = queued.elapsed();
+            if waited < FLIP_TIMEOUT {
+                continue;
+            }
+            warn!(
+                "{}: a frame queued {:.1}s ago never reached the screen; drawing again",
+                surface.output.name(),
+                waited.as_secs_f64(),
+            );
+            surface.stats.queued_at = None;
+            // The client feedback of the lost frame is dropped, so its
+            // clients hear it was discarded.
+            if let Err(err) = surface.drm_output.frame_submitted() {
+                warn!("{}: frame not shown: {err:?}", surface.output.name());
+            }
+            // A full frame, so there is something to send even if nothing
+            // moved since.
+            surface
+                .drm_output
+                .with_compositor(|c| c.reset_buffer_ages());
+            surface.redraw = RedrawState::Idle;
+            lost.push(surface.output.clone());
+        }
+    }
+    for output in lost {
+        state.queue_redraw(&output);
+    }
 }
 
 fn device_added(state: &mut State, node: DrmNode, path: &Path) -> anyhow::Result<()> {

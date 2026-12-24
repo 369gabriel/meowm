@@ -12,10 +12,29 @@
       ];
       forAll = f: nixpkgs.lib.genAttrs systems (system: f nixpkgs.legacyPackages.${system});
 
+      # libinput 1.33.0 aborts the compositor, and the session with it, when a
+      # touch it took for a palm goes back to hovering (libinput #1389, fixed
+      # in 1.33.1). Only needed until nixos-unstable has 1.33.1.
+      libinputFor =
+        pkgs:
+        if pkgs.libinput.version != "1.33.0" then
+          pkgs.libinput
+        else
+          pkgs.libinput.overrideAttrs {
+            version = "1.33.1";
+            src = pkgs.fetchFromGitLab {
+              domain = "gitlab.freedesktop.org";
+              owner = "libinput";
+              repo = "libinput";
+              tag = "1.33.1";
+              hash = "sha256-LwAxnx+/nnWavsEXnmYxHkxHukm/wvupmS5enK2ShaA=";
+            };
+          };
+
       # Libraries linked at build time.
       buildLibs =
         pkgs: with pkgs; [
-          libinput
+          (libinputFor pkgs)
           libxkbcommon
           libgbm
           libdrm
@@ -40,7 +59,7 @@
           libGL
           wayland
           libxkbcommon
-          libinput
+          (libinputFor pkgs)
           libgbm
         ];
 

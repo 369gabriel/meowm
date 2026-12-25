@@ -726,6 +726,7 @@ impl Meow {
                         ),
                         None => r,
                     };
+                    let r = if zoom.is_some() { r.zoomed() } else { r };
                     match zoom {
                         None => MeowElement::Rounded(r),
                         Some(z) => MeowElement::ScaledRounded(RescaleRenderElement::from_element(

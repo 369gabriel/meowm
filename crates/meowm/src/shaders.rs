@@ -319,6 +319,8 @@ pub struct RoundedSurface<R: Renderer> {
     /// Drawn stretched by this much from this point (output-local
     /// physical), as a shrinking window that is already at its new size.
     stretch: Option<(Point<i32, Physical>, Scale<f64>)>,
+    /// Drawn at another size than its own (opening, the overview).
+    zoomed: bool,
 }
 
 impl<R: Renderer + ImportAll> RoundedSurface<R> {
@@ -342,7 +344,15 @@ impl<R: Renderer + ImportAll> RoundedSurface<R> {
             radius,
             id: changing.then(Id::new),
             stretch: None,
+            zoomed: false,
         }
+    }
+
+    /// Call when this is drawn zoomed. Its edges then fall between pixels
+    /// and blend with what's behind, so no part of it counts as opaque.
+    pub fn zoomed(mut self) -> Self {
+        self.zoomed = true;
+        self
     }
 
     /// Draws the surface stretched by `by` away from `origin`
@@ -397,9 +407,16 @@ impl<R: Renderer + ImportAll> Element for RoundedSurface<R> {
         }
         self.inner.damage_since(scale, commit)
     }
-    fn opaque_regions(&self, _scale: Scale<f64>) -> OpaqueRegions<i32, Physical> {
-        // The corners let what's behind show through.
-        OpaqueRegions::default()
+    fn opaque_regions(&self, scale: Scale<f64>) -> OpaqueRegions<i32, Physical> {
+        if self.zoomed || self.stretch.is_some() {
+            return OpaqueRegions::default();
+        }
+        // Without these, everything behind the window (wallpaper, shadow,
+        // border, blur) is drawn in full under it on every frame.
+        let frame = Rectangle::new(self.frame.loc - self.surface.loc, self.frame.size);
+        opaque_in_frame(self.inner.opaque_regions(scale), frame, self.radius)
+            .into_iter()
+            .collect()
     }
     fn alpha(&self) -> f32 {
         self.inner.alpha()
@@ -448,6 +465,26 @@ where
         // Shown straight on a plane it would lose its corners.
         None
     }
+}
+
+/// The parts of `opaque` that stay opaque once clipped to `frame` with
+/// rounded corners: what's inside it, except a square at each corner, where
+/// what's behind shows through.
+fn opaque_in_frame(
+    opaque: impl IntoIterator<Item = Rectangle<i32, Physical>>,
+    frame: Rectangle<i32, Physical>,
+    radius: f32,
+) -> Vec<Rectangle<i32, Physical>> {
+    let inside = opaque.into_iter().filter_map(|r| r.intersection(frame));
+    let r = radius.ceil() as i32;
+    if r <= 0 {
+        return inside.collect();
+    }
+    let (left, top) = (frame.loc.x, frame.loc.y);
+    let (right, bottom) = (left + frame.size.w - r, top + frame.size.h - r);
+    let corners = [(left, top), (right, top), (left, bottom), (right, bottom)]
+        .map(|loc| Rectangle::new(loc.into(), (r, r).into()));
+    Rectangle::subtract_rects_many(inside, corners)
 }
 
 /// The rounded program's uniforms for drawing `src` of a `tex`-sized
@@ -743,5 +780,80 @@ impl DecorationCache {
                 ShaderElement(elem)
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    type Rect = Rectangle<i32, Physical>;
+
+    fn rect(x: i32, y: i32, w: i32, h: i32) -> Rect {
+        Rectangle::new((x, y).into(), (w, h).into())
+    }
+
+    /// How many of `rects` cover the pixel at `x`, `y`.
+    fn covering(rects: &[Rect], x: i32, y: i32) -> usize {
+        rects
+            .iter()
+            .filter(|r| r.overlaps(rect(x, y, 1, 1)))
+            .count()
+    }
+
+    /// How much of the pixel at `x`, `y` the shader shows, as ROUNDED_FRAG
+    /// computes it.
+    fn shown(frame: Rect, radius: f32, x: i32, y: i32) -> f32 {
+        let half = (frame.size.w as f32 / 2.0, frame.size.h as f32 / 2.0);
+        let r = radius.min(half.0.min(half.1));
+        let q = |p: i32, loc: i32, half: f32| ((p - loc) as f32 + 0.5 - half).abs() - half + r;
+        let (qx, qy) = (q(x, frame.loc.x, half.0), q(y, frame.loc.y, half.1));
+        let d = qx.max(0.0).hypot(qy.max(0.0)) + qx.max(qy).min(0.0) - r;
+        (0.5 - d).clamp(0.0, 1.0)
+    }
+
+    #[test]
+    fn only_the_corners_of_an_opaque_window_show_what_is_behind() {
+        // A window whose surface is bigger than its frame (its own shadow
+        // around it), at a few radii, whole and fractional.
+        let surface = rect(0, 0, 60, 50);
+        for frame in [surface, rect(5, 3, 40, 30)] {
+            for radius in [0.0, 1.0, 8.0, 10.0, 12.5] {
+                let opaque = opaque_in_frame([surface], frame, radius);
+                let mut clear = 0;
+                for y in -2..52 {
+                    for x in -2..62 {
+                        let n = covering(&opaque, x, y);
+                        assert!(n <= 1, "{x},{y} is covered {n} times");
+                        if n == 1 {
+                            assert_eq!(shown(frame, radius, x, y), 1.0, "{x},{y} r {radius}");
+                        } else if frame.overlaps(rect(x, y, 1, 1)) {
+                            clear += 1;
+                        }
+                    }
+                }
+                let r = radius.ceil() as i32;
+                assert_eq!(clear, 4 * r * r, "radius {radius}");
+            }
+        }
+    }
+
+    #[test]
+    fn what_a_window_leaves_translucent_stays_translucent() {
+        let frame = rect(0, 0, 100, 80);
+        assert!(opaque_in_frame([], frame, 8.0).is_empty());
+        // Only the bottom half is opaque: its corners go, the top half was
+        // never part of it.
+        let opaque = opaque_in_frame([rect(0, 40, 100, 40)], frame, 8.0);
+        assert_eq!(covering(&opaque, 50, 39), 0);
+        assert_eq!(covering(&opaque, 0, 40), 1);
+        assert_eq!(covering(&opaque, 0, 79), 0);
+        assert_eq!(covering(&opaque, 50, 79), 1);
+    }
+
+    #[test]
+    fn corners_bigger_than_the_window_leave_nothing_opaque() {
+        let frame = rect(0, 0, 10, 10);
+        assert!(opaque_in_frame([frame], frame, 20.0).is_empty());
     }
 }

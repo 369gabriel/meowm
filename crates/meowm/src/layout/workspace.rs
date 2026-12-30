@@ -1,5 +1,5 @@
 use meowm_ipc::LayoutKind;
-use smithay::utils::{Logical, Size};
+use smithay::utils::{Logical, Point, Size};
 
 use meowm_ipc::Adjust;
 
@@ -22,6 +22,9 @@ pub struct Tile<W> {
     pub floating: bool,
     /// Last floating geometry, relative to the monitor's origin.
     pub(super) float_rect: Option<Rect>,
+    /// Still in the middle of the screen, where it opened floating: it
+    /// stays centered if its size changes.
+    pub(super) centered: bool,
     /// The monitor and workspace this window came from before its monitor was
     /// unplugged; it goes back when that monitor returns.
     pub(super) home: Option<(String, u8)>,
@@ -39,6 +42,7 @@ impl<W> Tile<W> {
             borderless: false,
             floating: false,
             float_rect: None,
+            centered: false,
             home: None,
             column_width: None,
         }
@@ -361,8 +365,10 @@ impl<W: LayoutElement> Workspace<W> {
         }
 
         for tile in &mut self.floating {
-            let rel = *tile.float_rect.get_or_insert_with(|| {
-                centered(working, monitor, tile.window.floating_size_hint())
+            let rel = tile.float_rect.unwrap_or_else(|| {
+                tile.centered = true;
+                let border = Size::from((2 * opts.border, 2 * opts.border));
+                centered(working, monitor, tile.window.floating_size_hint() + border)
             });
             let rel = clamp_into(rel, Rect::from_size(monitor.size));
             tile.float_rect = Some(rel);
@@ -384,6 +390,7 @@ impl<W: LayoutElement> Workspace<W> {
     pub(super) fn set_float_rect(&mut self, w: &W, global: Rect, monitor: Rect) {
         if let Some(tile) = self.floating.iter_mut().find(|t| t.window == *w) {
             tile.float_rect = Some(Rect::new(global.loc - monitor.loc, global.size));
+            tile.centered = false;
         }
     }
 
@@ -399,11 +406,20 @@ impl<W: LayoutElement> Workspace<W> {
 /// A rect of `size` centered in `working`, relative to `monitor`'s origin.
 /// Oversized windows are shrunk to fit.
 pub(super) fn centered(working: Rect, monitor: Rect, size: Size<i32, Logical>) -> Rect {
-    let w = size.w.clamp(1, working.size.w.max(1));
-    let h = size.h.clamp(1, working.size.h.max(1));
-    let x = working.loc.x + (working.size.w - w) / 2 - monitor.loc.x;
-    let y = working.loc.y + (working.size.h - h) / 2 - monitor.loc.y;
-    Rect::new((x, y).into(), (w, h).into())
+    let size = Size::from((
+        size.w.clamp(1, working.size.w.max(1)),
+        size.h.clamp(1, working.size.h.max(1)),
+    ));
+    Rect::new(center_in(working, size) - monitor.loc, size)
+}
+
+/// Where a rect of `size` goes to be in the middle of `working`. One that
+/// is too big starts at its top left, so its top stays on screen.
+pub(super) fn center_in(working: Rect, size: Size<i32, Logical>) -> Point<i32, Logical> {
+    Point::from((
+        working.loc.x + ((working.size.w - size.w) / 2).max(0),
+        working.loc.y + ((working.size.h - size.h) / 2).max(0),
+    ))
 }
 
 /// Moves `r` so at least part of it stays inside `bounds` (a window dragged

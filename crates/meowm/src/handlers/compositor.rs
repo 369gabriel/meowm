@@ -18,13 +18,14 @@ use smithay::{
             with_states,
         },
         dmabuf::get_dmabuf,
+        shell::xdg::{ToplevelSurface, XdgToplevelSurfaceData},
         shm::{ShmHandler, ShmState},
     },
 };
 
 use crate::{
     input::{CursorSurface, cursor_surface},
-    state::{ClientState, State},
+    state::{ClientState, State, set_window_scale},
 };
 
 impl CompositorHandler for State {
@@ -101,6 +102,7 @@ impl CompositorHandler for State {
                 }
                 if root == *surface {
                     self.update_toplevel_handle(&window);
+                    self.follow_floating_size(&window);
                 }
                 self.queue_redraw_for_window(&window);
                 self.image_capture_window_committed(&window);
@@ -162,32 +164,7 @@ impl State {
         let toplevel = window.toplevel().expect("wayland window").clone();
 
         if !toplevel.is_initial_configure_sent() {
-            // First commit: decide where the window goes and tell it its size
-            // up front, so it draws its first frame at the right size.
-            let mut opts = self.meow.placement_for(&window);
-            opts.fullscreen |= self.meow.unmapped[idx].wants_fullscreen;
-            let border = i32::from(self.meow.config.decoration.border.width);
-            if let Some((tile, borderless)) = self.meow.layout.predict_tile(&opts) {
-                let bw = if borderless { 0 } else { border };
-                toplevel.with_pending_state(|s| {
-                    s.size =
-                        Some(((tile.size.w - 2 * bw).max(1), (tile.size.h - 2 * bw).max(1)).into());
-                    if opts.fullscreen {
-                        s.states.set(xdg_toplevel::State::Fullscreen);
-                    } else if !opts.floating {
-                        for st in [
-                            xdg_toplevel::State::TiledLeft,
-                            xdg_toplevel::State::TiledRight,
-                            xdg_toplevel::State::TiledTop,
-                            xdg_toplevel::State::TiledBottom,
-                        ] {
-                            s.states.set(st);
-                        }
-                    }
-                });
-            }
-            toplevel.send_configure();
-            self.meow.unmapped[idx].opts = Some(opts);
+            self.configure_new_window(idx);
             return true;
         }
 
@@ -209,6 +186,110 @@ impl State {
             self.layout_changed();
         }
         true
+    }
+
+    /// The window `surface` was made (or stopped being) a dialog of another.
+    /// Before it is mapped, that decides whether it floats. GTK does this
+    /// for file choosers just after it asked for a size: without an answer
+    /// that fits a dialog, it would draw its first frame as a tile.
+    pub fn new_window_parent_changed(&mut self, surface: &ToplevelSurface) {
+        let Some(idx) = self
+            .meow
+            .unmapped
+            .iter()
+            .position(|u| u.window.toplevel() == Some(surface))
+        else {
+            return;
+        };
+        let u = &self.meow.unmapped[idx];
+        // Not configured yet: its first commit will do that.
+        if let Some(opts) = u.opts
+            && opts.floating != self.meow.placement_for(&u.window).floating
+        {
+            self.configure_new_window(idx);
+        }
+    }
+
+    /// Decides where the window `unmapped[idx]` goes and tells it its size up
+    /// front, so it draws its first frame at the right size.
+    fn configure_new_window(&mut self, idx: usize) {
+        let window = self.meow.unmapped[idx].window.clone();
+        let toplevel = window.toplevel().expect("wayland window");
+        let mut opts = self.meow.placement_for(&window);
+        opts.fullscreen |= self.meow.unmapped[idx].wants_fullscreen;
+        let border = i32::from(self.meow.config.decoration.border.width);
+        let predicted = self.meow.layout.predict_tile(&opts);
+        toplevel.with_pending_state(|s| {
+            // No size: the client picks its own.
+            s.size = predicted.map(|(tile, borderless)| {
+                let bw = if borderless { 0 } else { border };
+                ((tile.size.w - 2 * bw).max(1), (tile.size.h - 2 * bw).max(1)).into()
+            });
+            let tiled = predicted.is_some() && !opts.fullscreen && !opts.floating;
+            for (st, on) in [
+                (xdg_toplevel::State::Fullscreen, opts.fullscreen),
+                (xdg_toplevel::State::TiledLeft, tiled),
+                (xdg_toplevel::State::TiledRight, tiled),
+                (xdg_toplevel::State::TiledTop, tiled),
+                (xdg_toplevel::State::TiledBottom, tiled),
+            ] {
+                if on {
+                    s.states.set(st);
+                } else {
+                    s.states.unset(st);
+                }
+            }
+        });
+        // The size is worth nothing without the scale it is for.
+        if let Some(output) = self.meow.output_for_surface(toplevel.wl_surface()) {
+            set_window_scale(&window, output.current_scale().fractional_scale());
+        }
+        toplevel.send_configure();
+        self.meow.unmapped[idx].opts = Some(opts);
+    }
+
+    /// Floating windows may choose their own size: dialogs grow with what
+    /// is in them, and some apps ignore the size they are given. The tile
+    /// follows, or it would cut off what doesn't fit.
+    fn follow_floating_size(&mut self, window: &Window) {
+        let Some(tile) = self.meow.layout.tile(window) else {
+            return;
+        };
+        if !tile.floating || tile.fullscreen {
+            return;
+        }
+        let Some(toplevel) = window.toplevel() else {
+            return;
+        };
+        let size = window.geometry().size;
+        if size.w <= 0 || size.h <= 0 || size == self.meow.window_rect(tile).size {
+            return;
+        }
+        let asked = with_states(toplevel.wl_surface(), |states| {
+            let data = states.data_map.get::<XdgToplevelSurfaceData>()?;
+            let data = data.lock().unwrap();
+            // This frame answers the last configure (it isn't one drawn
+            // before that arrived), and the user isn't resizing the window.
+            let settled = data.pending_configures().is_empty()
+                && data.current_serial == data.configure_serial;
+            let resizing = data.current.states.contains(xdg_toplevel::State::Resizing);
+            (settled && !resizing).then_some(data.current.size)
+        });
+        let Some(asked) = asked else {
+            return;
+        };
+        // Bigger than the screen: ask it once to fit.
+        let fit = self.meow.layout.fit_float_size(window, size);
+        if fit != size && asked != Some(fit) {
+            self.meow.layout.set_float_size(window, fit);
+            self.apply_layout();
+        } else {
+            // It has this size already: nothing to configure.
+            self.meow.layout.set_float_size(window, size);
+            self.meow.update_animations();
+            self.update_window_outputs();
+        }
+        self.meow.snap_to_tile(window);
     }
 
     /// Takes a window the client unmapped out of the layout. It may map

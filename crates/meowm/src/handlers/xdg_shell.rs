@@ -11,8 +11,12 @@ use smithay::{
         wayland_server::protocol::{wl_output::WlOutput, wl_seat::WlSeat},
     },
     utils::{Rectangle, Serial},
-    wayland::shell::xdg::{
-        PopupSurface, PositionerState, ToplevelSurface, XdgShellHandler, XdgShellState,
+    wayland::{
+        compositor::with_states,
+        fractional_scale::with_fractional_scale,
+        shell::xdg::{
+            PopupSurface, PositionerState, ToplevelSurface, XdgShellHandler, XdgShellState,
+        },
     },
 };
 use tracing::warn;
@@ -33,9 +37,7 @@ impl XdgShellHandler for State {
         smithay::wayland::compositor::add_pre_commit_hook::<Self, _>(
             surface.wl_surface(),
             |state, _, surface| {
-                use smithay::wayland::compositor::{
-                    BufferAssignment, SurfaceAttributes, with_states,
-                };
+                use smithay::wayland::compositor::{BufferAssignment, SurfaceAttributes};
                 let unmapping = with_states(surface, |states| {
                     matches!(
                         states
@@ -70,10 +72,23 @@ impl XdgShellHandler for State {
         }
     }
 
+    fn parent_changed(&mut self, surface: ToplevelSurface) {
+        self.new_window_parent_changed(&surface);
+    }
+
     fn new_popup(&mut self, surface: PopupSurface, _positioner: PositionerState) {
         self.unconstrain_popup(&surface);
+        let wl_surface = surface.wl_surface().clone();
         if let Err(err) = self.meow.popups.track_popup(PopupKind::Xdg(surface)) {
             warn!("cannot track popup: {err}");
+        }
+        // Now that its owner is known, and before its first configure: an
+        // X11 menu told another monitor's scale would get the wrong size.
+        if let Some(output) = self.meow.output_for_surface(&wl_surface) {
+            let scale = output.current_scale().fractional_scale();
+            with_states(&wl_surface, |states| {
+                with_fractional_scale(states, |fs| fs.set_preferred_scale(scale));
+            });
         }
     }
 

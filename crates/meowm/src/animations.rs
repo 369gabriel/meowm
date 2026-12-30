@@ -178,6 +178,15 @@ impl Meow {
         workspace_view.retain(|name, _| layout.monitor(name).is_some());
     }
 
+    /// Puts `window` where its tile is, without animating.
+    pub fn snap_to_tile(&self, window: &Window) {
+        if let Some(tile) = self.layout.tile(window)
+            && let Some(anims) = slot(window).borrow_mut().as_mut()
+        {
+            anims.rect = rect_values(tile.geometry).map(Anim::fixed);
+        }
+    }
+
     /// Which workspace a monitor shows, as a position: 2.5 is halfway
     /// between the third and fourth.
     pub fn workspace_view(&self, monitor: &str, now: Duration) -> Option<f64> {

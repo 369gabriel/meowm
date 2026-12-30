@@ -20,7 +20,7 @@ pub type Rect = Rectangle<i32, Logical>;
 
 /// What the layout needs to know about a window.
 pub trait LayoutElement: Clone + PartialEq + std::fmt::Debug {
-    /// The size the window would like when it floats.
+    /// The size the window would like when it floats, without its border.
     fn floating_size_hint(&self) -> Size<i32, Logical>;
 }
 
@@ -35,6 +35,8 @@ pub struct Options {
     pub new_is_master: bool,
     pub gap_inner: i32,
     pub gap_outer: i32,
+    /// Width of the border around each window, part of its tile.
+    pub border: i32,
     pub smart_gaps: bool,
     pub workspaces: u8,
     /// Only workspaces in use, and one empty one after them, can be
@@ -59,6 +61,7 @@ impl Options {
             new_is_master: c.new_is_master,
             gap_inner: i32::from(c.gaps.inner),
             gap_outer: i32::from(c.gaps.outer),
+            border: i32::from(config.decoration.border.width),
             smart_gaps: c.smart_gaps,
             workspaces: c.workspaces.max(1),
             dynamic: c.dynamic_workspaces,
@@ -437,6 +440,7 @@ impl<W: LayoutElement> Layout<W> {
             .unwrap_or(mon.active);
         if let (true, Some(size)) = (opts.floating, opts.size) {
             tile.float_rect = Some(workspace::centered(mon.working_area, mon.geometry, size));
+            tile.centered = true;
         }
         let ws = &mut mon.workspaces[idx];
         ws.add(tile, new_is_master, opts.focus);
@@ -465,6 +469,12 @@ impl<W: LayoutElement> Layout<W> {
             .filter(|i| *i < mon.workspaces.len())
             .unwrap_or(mon.active);
         Some(mon.workspaces[idx].predict_new_tiled(mon.working_area, &self.opts))
+    }
+
+    /// The monitor a window added with `opts` would open on.
+    pub fn target_monitor(&self, opts: &AddOptions) -> Option<&Monitor<W>> {
+        self.monitors
+            .get(self.monitor_for_workspace(opts.workspace))
     }
 
     /// Removes a window; returns whether it was found.
@@ -829,6 +839,7 @@ impl<W: LayoutElement> Layout<W> {
                 tile.geometry.size.h.min(working.size.h * 3 / 5),
             ));
             tile.float_rect = Some(workspace::centered(working, geometry, size));
+            tile.centered = true;
         }
         ws.set_floating(w, floating);
         self.arrange();
@@ -1063,6 +1074,42 @@ impl<W: LayoutElement> Layout<W> {
         self.arrange();
     }
 
+    /// `size` (without the border), or as much of it as fits on `w`'s
+    /// monitor.
+    pub fn fit_float_size(&self, w: &W, size: Size<i32, Logical>) -> Size<i32, Logical> {
+        let Some(mon) = self.monitor_of(w) else {
+            return size;
+        };
+        let max = mon.working_area.size;
+        let border = 2 * self.opts.border;
+        Size::from((
+            size.w.min((max.w - border).max(1)),
+            size.h.min((max.h - border).max(1)),
+        ))
+    }
+
+    /// A floating window now has `size` (without the border), of its own
+    /// accord. Its tile follows: around its center until the window is
+    /// first moved, from its top left corner after that.
+    pub fn set_float_size(&mut self, w: &W, size: Size<i32, Logical>) {
+        let Some((m, wsi)) = self.find(w) else {
+            return;
+        };
+        let border = 2 * self.opts.border;
+        let size = Size::from((size.w.saturating_add(border), size.h.saturating_add(border)));
+        let mon = &mut self.monitors[m];
+        let (working, geometry) = (mon.working_area, mon.geometry);
+        let Some(tile) = mon.workspaces[wsi].tile_mut(w).filter(|t| t.floating) else {
+            return;
+        };
+        let loc = match tile.float_rect {
+            Some(r) if !tile.centered => r.loc,
+            _ => workspace::center_in(working, size) - geometry.loc,
+        };
+        tile.float_rect = Some(Rect::new(loc, size));
+        self.arrange();
+    }
+
     /// Moves a floating window to `global` (interactive move or resize). A
     /// window dragged onto another monitor, or held while the workspace
     /// switches, joins the workspace shown under it.
@@ -1090,6 +1137,7 @@ impl<W: LayoutElement> Layout<W> {
                 .expect("found above");
             let dst = &mut self.monitors[target];
             tile.float_rect = Some(Rect::new(global.loc - dst.geometry.loc, global.size));
+            tile.centered = false;
             tile.home = None;
             dst.active_workspace_mut().add(tile, false, true);
             self.active = target;

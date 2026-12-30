@@ -21,6 +21,7 @@ fn opts() -> Options {
         new_is_master: false,
         gap_inner: 0,
         gap_outer: 0,
+        border: 0,
         smart_gaps: false,
         workspaces: 9,
         dynamic: false,
@@ -50,6 +51,17 @@ fn add(l: &mut Layout<Win>, id: u32) {
     l.add_window(
         Win(id),
         AddOptions {
+            focus: true,
+            ..Default::default()
+        },
+    );
+}
+
+fn add_floating(l: &mut Layout<Win>, id: u32) {
+    l.add_window(
+        Win(id),
+        AddOptions {
+            floating: true,
             focus: true,
             ..Default::default()
         },
@@ -395,6 +407,58 @@ fn dragging_floating_window_across_monitors() {
     assert_eq!(l.monitor_of(&Win(1)).unwrap().name, "B");
     assert_eq!(geo(&l, 1), rect(1500, 60, 200, 100));
     assert_eq!(l.active_monitor().unwrap().name, "B");
+}
+
+#[test]
+fn floating_window_gets_its_size_inside_the_border() {
+    let mut l = Layout::new(Options {
+        border: 2,
+        ..opts()
+    });
+    l.add_monitor("A", "A", rect(0, 0, 1000, 800));
+    add_floating(&mut l, 1);
+    assert_eq!(geo(&l, 1), rect(298, 248, 404, 304));
+}
+
+#[test]
+fn floating_window_follows_its_own_size() {
+    let mut l = Layout::new(Options {
+        border: 2,
+        ..opts()
+    });
+    l.add_monitor("A", "A", rect(1000, 0, 1000, 800));
+    add_floating(&mut l, 1);
+
+    // Untouched, it stays centered.
+    l.set_float_size(&Win(1), (596, 496).into());
+    assert_eq!(geo(&l, 1), rect(1200, 150, 600, 500));
+
+    // Where the user put it, it stays there.
+    l.set_float_geometry(&Win(1), rect(1050, 60, 600, 500));
+    l.set_float_size(&Win(1), (296, 196).into());
+    assert_eq!(geo(&l, 1), rect(1050, 60, 300, 200));
+
+    // Tiles keep the size the layout gives them.
+    add(&mut l, 2);
+    l.set_float_size(&Win(2), (100, 100).into());
+    assert_eq!(geo(&l, 2), rect(1000, 0, 1000, 800));
+}
+
+#[test]
+fn floating_window_too_big_for_the_screen() {
+    let mut l = Layout::new(Options {
+        border: 2,
+        ..opts()
+    });
+    l.add_monitor("A", "A", rect(0, 0, 1000, 800));
+    add_floating(&mut l, 1);
+    assert_eq!(
+        l.fit_float_size(&Win(1), (500, 2000).into()),
+        (500, 796).into()
+    );
+    // It won't shrink: its top still shows.
+    l.set_float_size(&Win(1), (496, 1996).into());
+    assert_eq!(geo(&l, 1), rect(250, 0, 500, 2000));
 }
 
 #[test]

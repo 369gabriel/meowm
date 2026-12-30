@@ -12,7 +12,8 @@ use meowm_config::Config;
 use smithay::{
     backend::renderer::element::{RenderElementStates, default_primary_scanout_output_compare},
     desktop::{
-        LayerSurface, PopupManager, Window, WindowSurfaceType, layer_map_for_output,
+        LayerSurface, PopupManager, Window, WindowSurfaceType, find_popup_root_surface,
+        layer_map_for_output,
         space::SpaceElement,
         utils::{
             OutputPresentationFeedback, send_frames_surface_tree,
@@ -34,7 +35,7 @@ use smithay::{
     },
     utils::{Clock, Logical, Monotonic, Point, Rectangle, SERIAL_COUNTER, Size},
     wayland::{
-        compositor::{CompositorClientState, CompositorState},
+        compositor::{CompositorClientState, CompositorState, get_parent},
         cursor_shape::CursorShapeManagerState,
         dmabuf::DmabufState,
         foreign_toplevel_list::ForeignToplevelListState,
@@ -592,6 +593,39 @@ impl Meow {
             .cloned()
     }
 
+    /// The output `surface` is on, or will open on: that of its window,
+    /// panel or, for a menu, the one it belongs to. A surface nothing is
+    /// known about yet most likely opens on the focused monitor.
+    pub fn output_for_surface(&self, surface: &WlSurface) -> Option<Output> {
+        let mut root = surface.clone();
+        while let Some(parent) = get_parent(&root) {
+            root = parent;
+        }
+        if let Some(popup) = self.popups.find_popup(&root)
+            && let Ok(owner) = find_popup_root_surface(&popup)
+        {
+            root = owner;
+        }
+        if let Some(output) = self.layer_output(&root) {
+            return Some(output);
+        }
+        let monitor = if let Some(window) = self.window_for_surface(&root) {
+            self.layout.monitor_of(&window)
+        } else if let Some(u) = self
+            .unmapped
+            .iter()
+            .find(|u| u.window.toplevel().is_some_and(|t| *t.wl_surface() == root))
+        {
+            self.layout.target_monitor(&self.placement_for(&u.window))
+        } else {
+            self.layout.active_monitor()
+        };
+        monitor
+            .and_then(|m| self.output_by_name(&m.name))
+            .or(self.outputs.first())
+            .cloned()
+    }
+
     /// Border width for a tile (0 when borderless).
     pub fn border_width(&self, tile: &crate::layout::Tile<Window>) -> i32 {
         if tile.borderless {
@@ -719,7 +753,22 @@ impl Meow {
     }
 }
 
-/// An output's position and logical size.
+/// Tells a window and its menus which scale to draw at. Returns whether
+/// that is news to the window.
+pub fn set_window_scale(window: &Window, scale: f64) -> bool {
+    let toplevel = window.toplevel().map(|t| t.wl_surface());
+    let mut changed = false;
+    window.with_surfaces(|surface, states| {
+        with_fractional_scale(states, |fs| {
+            if Some(surface) == toplevel {
+                changed = fs.preferred_scale() != Some(scale);
+            }
+            fs.set_preferred_scale(scale);
+        });
+    });
+    changed
+}
+
 /// A toplevel's app id and title, if it set them.
 pub fn window_ids(window: &Window) -> (Option<String>, Option<String>) {
     let Some(toplevel) = window.toplevel() else {
@@ -737,6 +786,7 @@ pub fn window_ids(window: &Window) -> (Option<String>, Option<String>) {
     })
 }
 
+/// An output's position and logical size.
 pub fn output_geometry(output: &Output) -> Rect {
     let loc = output.current_location();
     let size = output
@@ -765,6 +815,15 @@ impl State {
             let Some(toplevel) = tile.window.toplevel() else {
                 continue;
             };
+            // The scale first: X11 apps (xwayland-satellite) turn the size
+            // that follows into pixels with it.
+            let rescaled = meow
+                .layout
+                .monitor_of(&tile.window)
+                .and_then(|m| meow.output_by_name(&m.name))
+                .is_some_and(|o| {
+                    set_window_scale(&tile.window, o.current_scale().fractional_scale())
+                });
             let size = meow.window_rect(tile).size;
             let activated = focused.as_ref() == Some(&tile.window);
             toplevel.with_pending_state(|s| {
@@ -798,7 +857,12 @@ impl State {
                 }
             });
             if toplevel.is_initial_configure_sent() {
-                toplevel.send_pending_configure();
+                if rescaled {
+                    // The same size is other pixels now: say it again.
+                    toplevel.send_configure();
+                } else {
+                    toplevel.send_pending_configure();
+                }
             }
         }
 
@@ -807,8 +871,8 @@ impl State {
         self.queue_redraw_all();
     }
 
-    /// Sends wl_surface.enter/leave and the preferred fractional scale.
-    fn update_window_outputs(&mut self) {
+    /// Sends wl_surface.enter/leave.
+    pub fn update_window_outputs(&mut self) {
         let meow = &self.meow;
         for output in &meow.outputs {
             let Some(mon) = meow.layout.monitor(&output.name()) else {
@@ -825,10 +889,6 @@ impl State {
                 if visible.contains(&window) {
                     let overlap = Rectangle::from_size(meow.window_rect(tile).size);
                     window.output_enter(output, overlap);
-                    let scale = output.current_scale().fractional_scale();
-                    window.with_surfaces(|_, states| {
-                        with_fractional_scale(states, |fs| fs.set_preferred_scale(scale));
-                    });
                 } else {
                     window.output_leave(output);
                 }

@@ -27,7 +27,7 @@ use smithay::{
         },
     },
     wayland::{
-        compositor::{get_parent, with_states},
+        compositor::with_states,
         dmabuf::{DmabufGlobal, DmabufHandler, DmabufState, ImportNotifier},
         fractional_scale::{FractionalScaleHandler, with_fractional_scale},
         output::OutputHandler,
@@ -191,17 +191,7 @@ impl State {
 
 impl FractionalScaleHandler for State {
     fn new_fractional_scale(&mut self, surface: WlSurface) {
-        let mut root = surface.clone();
-        while let Some(parent) = get_parent(&root) {
-            root = parent;
-        }
-        let output = self
-            .meow
-            .window_for_surface(&root)
-            .and_then(|w| self.meow.layout.monitor_of(&w).map(|m| m.name.clone()))
-            .and_then(|name| self.meow.output_by_name(&name).cloned())
-            .or_else(|| self.meow.outputs.first().cloned());
-        if let Some(output) = output {
+        if let Some(output) = self.meow.output_for_surface(&surface) {
             let scale = output.current_scale().fractional_scale();
             with_states(&surface, |states| {
                 with_fractional_scale(states, |fs| fs.set_preferred_scale(scale));

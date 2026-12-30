@@ -234,8 +234,14 @@ impl PointerGrab<State> for MoveGrab {
         handle.motion(data, None, event);
         data.meow.drag_motion(event.location);
         let delta = event.location - self.start.location;
-        let mut rect = self.initial;
-        rect.loc = (self.initial.loc.to_f64() + delta).to_i32_round();
+        // The window may have changed its size since.
+        let size = data
+            .meow
+            .layout
+            .tile(&self.window)
+            .map_or(self.initial.size, |t| t.geometry.size);
+        let loc = (self.initial.loc.to_f64() + delta).to_i32_round();
+        let rect = Rect::new(loc, size);
         data.meow.layout.set_float_geometry(&self.window, rect);
         // Follow the pointer exactly instead of animating.
         data.meow.snap_layout = true;

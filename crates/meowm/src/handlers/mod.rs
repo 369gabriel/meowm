@@ -66,7 +66,10 @@ impl SeatHandler for State {
 
     fn cursor_image(&mut self, _seat: &Seat<Self>, image: CursorImageStatus) {
         self.meow.cursor_status = image;
-        self.queue_redraw_pointer_output();
+        // Not `queue_redraw_pointer_output`: smithay calls this with the
+        // pointer locked (when it changes surface, or a grab starts), so
+        // asking where the pointer is would wait forever.
+        self.queue_redraw_all();
     }
 
     fn led_state_changed(&mut self, _seat: &Seat<Self>, leds: LedState) {

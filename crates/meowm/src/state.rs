@@ -919,7 +919,8 @@ impl State {
         }
     }
 
-    /// Redraws the output showing the pointer, if any.
+    /// Redraws the output showing the pointer, if any. Locks the pointer, so
+    /// it must not be called from a grab or `SeatHandler::cursor_image`.
     pub fn queue_redraw_pointer_output(&mut self) {
         if let Some(pos) = self.meow.seat.get_pointer().map(|p| p.current_location()) {
             self.queue_redraw_at(pos);

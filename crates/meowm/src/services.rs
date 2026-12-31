@@ -164,8 +164,10 @@ fn spawn(name: &str, f: impl FnOnce() + Send + 'static) {
 /// A connection to the sound server, made when first needed and remade if
 /// it drops.
 struct Pulse {
-    mainloop: Mainloop,
+    // Before `mainloop`: fields drop in this order, and freeing the context
+    // uses the main loop.
     context: Context,
+    mainloop: Mainloop,
 }
 
 impl Pulse {

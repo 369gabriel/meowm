@@ -906,6 +906,26 @@ impl State {
         self.backend.queue_redraw(output);
     }
 
+    /// Redraws the output containing `pos`, if any.
+    pub fn queue_redraw_at(&mut self, pos: Point<f64, Logical>) {
+        if let Some(output) = self
+            .meow
+            .layout
+            .monitor_at(pos)
+            .and_then(|m| self.meow.output_by_name(&m.name))
+            .cloned()
+        {
+            self.backend.queue_redraw(&output);
+        }
+    }
+
+    /// Redraws the output showing the pointer, if any.
+    pub fn queue_redraw_pointer_output(&mut self) {
+        if let Some(pos) = self.meow.seat.get_pointer().map(|p| p.current_location()) {
+            self.queue_redraw_at(pos);
+        }
+    }
+
     /// Gives keyboard focus to the layout's focused window, unless a popup
     /// grab or the pointer holds it.
     pub fn update_focus(&mut self) {

@@ -66,7 +66,7 @@ impl SeatHandler for State {
 
     fn cursor_image(&mut self, _seat: &Seat<Self>, image: CursorImageStatus) {
         self.meow.cursor_status = image;
-        self.queue_redraw_all();
+        self.queue_redraw_pointer_output();
     }
 
     fn led_state_changed(&mut self, _seat: &Seat<Self>, leds: LedState) {

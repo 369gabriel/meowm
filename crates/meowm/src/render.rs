@@ -753,7 +753,8 @@ impl Meow {
             out.push(e);
         }
 
-        if let Some(ctx) = blur
+        if !tile.fullscreen
+            && let Some(ctx) = blur
             && self.window_blurred(&tile.window, ctx.generation)
         {
             let area = Rectangle::new(

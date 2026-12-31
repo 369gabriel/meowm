@@ -517,7 +517,7 @@ impl State {
                 let still = state.meow.cursor_moved.elapsed();
                 if still >= after {
                     state.meow.cursor_timer = None;
-                    state.queue_redraw_all();
+                    state.queue_redraw_pointer_output();
                     TimeoutAction::Drop
                 } else {
                     TimeoutAction::ToDuration(after - still)
@@ -540,6 +540,10 @@ impl State {
     fn move_pointer(&mut self, pos: Point<f64, Logical>, time: u32, focus_follows_mouse: bool) {
         self.cursor_woke();
         let pointer = self.meow.seat.get_pointer().expect("seat has a pointer");
+        let before = pointer.current_location();
+        let redraw_all = self.meow.region_picker.is_some()
+            || self.meow.share_picker.is_some()
+            || self.meow.drag.is_some();
         let under = if self.meow.region_picker.is_some() {
             self.region_picker_motion(pos);
             None
@@ -579,8 +583,14 @@ impl State {
                 }
             }
         }
-        // The cursor moved: redraw.
-        self.queue_redraw_all();
+        // The cursor moved: redraw the monitor(s) it left and entered
+        // (pickers and dragged windows can span multiple monitors).
+        if redraw_all {
+            self.queue_redraw_all();
+        } else {
+            self.queue_redraw_at(before);
+            self.queue_redraw_at(pos);
+        }
     }
 
     /// A press anywhere but on the program that owns a panel's or bar's

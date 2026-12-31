@@ -139,7 +139,7 @@ impl CompositorHandler for State {
         // Cursor and drag-and-drop icon surfaces.
         let is_cursor = matches!(cursor_surface(&self.meow.cursor_status), CursorSurface::Some(s) if s == *surface);
         if is_cursor || self.meow.dnd_icon.as_ref() == Some(surface) {
-            self.queue_redraw_all();
+            self.queue_redraw_pointer_output();
         }
     }
 }

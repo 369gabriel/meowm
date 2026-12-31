@@ -400,23 +400,30 @@ impl State {
             .meow
             .surface_under(current)
             .is_some_and(|(surface, origin)| {
-                pointer.current_focus().as_ref() == Some(&surface)
-                    && with_pointer_constraint(&surface, &pointer, |c| {
-                        let Some(c) = c.filter(|c| c.is_active()) else {
-                            return false;
-                        };
-                        match &*c {
-                            PointerConstraint::Locked(_) => true,
-                            PointerConstraint::Confined(confined) => {
-                                let stays = self
-                                    .meow
-                                    .surface_under(pos)
-                                    .is_some_and(|(s, _)| s == surface);
-                                let local = (pos - origin).to_i32_round();
-                                !stays || confined.region().is_some_and(|r| !r.contains(local))
-                            }
+                if pointer.current_focus().as_ref() != Some(&surface) {
+                    return false;
+                }
+                // `with_pointer_constraint` locks the surface's state, so
+                // `surface_under(pos)` (which locks it again via
+                // `Window::geometry`) must run after it returns.
+                let confined = with_pointer_constraint(&surface, &pointer, |c| {
+                    let c = c.filter(|c| c.is_active())?;
+                    match &*c {
+                        PointerConstraint::Locked(_) => Some(true),
+                        PointerConstraint::Confined(confined) => {
+                            let local = (pos - origin).to_i32_round();
+                            Some(confined.region().is_some_and(|r| !r.contains(local)))
                         }
-                    })
+                    }
+                });
+                match confined {
+                    None => false,
+                    Some(true) => true,
+                    Some(false) => !self
+                        .meow
+                        .surface_under(pos)
+                        .is_some_and(|(s, _)| s == surface),
+                }
             });
 
         let under = self.meow.surface_under(if held { current } else { pos });

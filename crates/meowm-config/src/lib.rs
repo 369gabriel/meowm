@@ -169,8 +169,9 @@ pub struct General {
     /// Focus the window (or monitor) under the pointer when the pointer
     /// moves.
     pub focus_follows_mouse: bool,
-    /// When focus moves to another window (or monitor) without the pointer
-    /// doing it, jump the pointer to its center so it doesn't stay behind.
+    /// When focus moves to another window on the same workspace (or onto
+    /// another monitor) without the pointer doing it, jump the pointer to its
+    /// center so it doesn't stay behind.
     pub warp_pointer: bool,
     /// What Mod+dragging a tiled window does.
     pub drag_tiled: DragTiled,

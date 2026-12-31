@@ -14,10 +14,11 @@ use crate::{
     state::State,
 };
 
-/// Active monitor and focused window before a layout change, used to tell
-/// whether focus moved and the pointer should follow it.
+/// Active monitor, workspace and focused window before a layout change, used
+/// to tell whether focus moved and the pointer should follow it.
 pub(crate) struct FocusBefore {
     monitor: Option<String>,
+    workspace: Option<usize>,
     window: Option<Window>,
 }
 
@@ -133,15 +134,18 @@ impl State {
     }
 
     pub(crate) fn focus_before(&self) -> FocusBefore {
+        let mon = self.meow.layout.active_monitor();
         FocusBefore {
-            monitor: self.meow.layout.active_monitor().map(|m| m.name.clone()),
+            monitor: mon.map(|m| m.name.clone()),
+            workspace: mon.map(|m| m.active_index()),
             window: self.meow.layout.focused().cloned(),
         }
     }
 
     /// Moves the pointer to the focused window's center after focus changed
-    /// (not by the pointer itself), or to the active monitor's center when
-    /// switching to an empty monitor. Returns whether the pointer moved.
+    /// (not by the pointer itself, and not when switching workspaces on the
+    /// same monitor), or to the active monitor's center when switching to an
+    /// empty monitor. Returns whether the pointer moved.
     pub(crate) fn warp_to_focus(&mut self, before: FocusBefore) -> bool {
         if !self.meow.config.general.warp_pointer
             || self.meow.is_locked()
@@ -159,6 +163,7 @@ impl State {
         let Some(center) = warp_target(
             &self.meow.layout,
             before.monitor.as_deref(),
+            before.workspace,
             before.window.as_ref(),
             pointer.current_location(),
         ) else {
@@ -170,23 +175,26 @@ impl State {
 }
 
 /// Where the pointer should jump after a focus change, if anywhere: the
-/// center of the newly focused window (clipped to its monitor), or the
-/// center of the newly focused monitor when it has no windows and the
-/// pointer isn't on it yet.
+/// center of the newly focused window (clipped to its monitor) when focus
+/// changed on the same workspace or onto another monitor, or the center of
+/// the newly focused monitor when it has no windows and the pointer isn't on
+/// it yet. Switching workspaces on the same monitor never warps.
 fn warp_target<W: LayoutElement>(
     layout: &Layout<W>,
     before_monitor: Option<&str>,
+    before_workspace: Option<usize>,
     before_focus: Option<&W>,
     pointer: Point<f64, Logical>,
 ) -> Option<Point<f64, Logical>> {
     let mon = layout.active_monitor()?;
     let monitor_changed = before_monitor != Some(mon.name.as_str());
+    let workspace_changed = before_workspace != Some(mon.active_index());
     let ws = mon.active_workspace();
     let focused = ws.focused();
     let focus_changed = before_focus != focused;
 
     let area = match focused {
-        Some(w) if focus_changed || monitor_changed => ws
+        Some(w) if monitor_changed || (focus_changed && !workspace_changed) => ws
             .tile(w)
             .and_then(|t| t.geometry.intersection(mon.geometry))
             .unwrap_or(mon.geometry),
@@ -241,9 +249,11 @@ mod tests {
         );
     }
 
-    fn snapshot(l: &Layout<Win>) -> (Option<String>, Option<Win>) {
+    fn snapshot(l: &Layout<Win>) -> (Option<String>, Option<usize>, Option<Win>) {
+        let mon = l.active_monitor();
         (
-            l.active_monitor().map(|m| m.name.clone()),
+            mon.map(|m| m.name.clone()),
+            mon.map(|m| m.active_index()),
             l.focused().cloned(),
         )
     }
@@ -255,19 +265,31 @@ mod tests {
         add(&mut l, 1);
         add(&mut l, 2);
         // Win(2) is focused on the right half [500..1000, 0..800].
-        let (mon, focus) = snapshot(&l);
+        let (mon, ws, focus) = snapshot(&l);
         l.focus(FocusTarget::Dir(Direction::Left));
         assert_eq!(
-            warp_target(&l, mon.as_deref(), focus.as_ref(), (750.0, 400.0).into()),
+            warp_target(
+                &l,
+                mon.as_deref(),
+                ws,
+                focus.as_ref(),
+                (750.0, 400.0).into()
+            ),
             Some((250.0, 400.0).into()),
             "focusing the left window jumps to its center"
         );
 
         // Focusing left again at the edge doesn't change focus or warp.
-        let (mon, focus) = snapshot(&l);
+        let (mon, ws, focus) = snapshot(&l);
         l.focus(FocusTarget::Dir(Direction::Left));
         assert_eq!(
-            warp_target(&l, mon.as_deref(), focus.as_ref(), (250.0, 400.0).into()),
+            warp_target(
+                &l,
+                mon.as_deref(),
+                ws,
+                focus.as_ref(),
+                (250.0, 400.0).into()
+            ),
             None
         );
     }
@@ -280,69 +302,142 @@ mod tests {
         add(&mut l, 1);
 
         // Focus empty monitor B.
-        let (mon, focus) = snapshot(&l);
+        let (mon, ws, focus) = snapshot(&l);
         l.focus(FocusTarget::Dir(Direction::Right));
         assert_eq!(
-            warp_target(&l, mon.as_deref(), focus.as_ref(), (500.0, 400.0).into()),
+            warp_target(
+                &l,
+                mon.as_deref(),
+                ws,
+                focus.as_ref(),
+                (500.0, 400.0).into()
+            ),
             Some((1500.0, 400.0).into()),
             "empty monitor warps to the monitor's center"
         );
         assert_eq!(
-            warp_target(&l, mon.as_deref(), focus.as_ref(), (1200.0, 100.0).into()),
+            warp_target(
+                &l,
+                mon.as_deref(),
+                ws,
+                focus.as_ref(),
+                (1200.0, 100.0).into()
+            ),
             None,
             "pointer already on the empty monitor doesn't jump"
         );
 
         // Open a window on B, then jump back to A's window.
         add(&mut l, 2);
-        let (mon, focus) = snapshot(&l);
+        let (mon, ws, focus) = snapshot(&l);
         l.focus(FocusTarget::Dir(Direction::Left));
         assert_eq!(
-            warp_target(&l, mon.as_deref(), focus.as_ref(), (1500.0, 400.0).into()),
+            warp_target(
+                &l,
+                mon.as_deref(),
+                ws,
+                focus.as_ref(),
+                (1500.0, 400.0).into()
+            ),
             Some((500.0, 400.0).into())
         );
 
         // Move window to monitor B: focus stays Win(1), monitor changes.
-        let (mon, focus) = snapshot(&l);
+        let (mon, ws, focus) = snapshot(&l);
         l.move_to_monitor(Direction::Right);
         // Win(2) is master on B [1000..1500], Win(1) is stack [1500..2000].
         assert_eq!(
-            warp_target(&l, mon.as_deref(), focus.as_ref(), (500.0, 400.0).into()),
+            warp_target(
+                &l,
+                mon.as_deref(),
+                ws,
+                focus.as_ref(),
+                (500.0, 400.0).into()
+            ),
             Some((1750.0, 400.0).into())
         );
     }
 
     #[test]
-    fn workspace_switch_warps_to_window_but_not_empty_same_monitor() {
-        let mut l = Layout::new(opts());
+    fn workspace_switch_on_same_monitor_does_not_warp() {
+        let mut o = opts();
+        o.pins = vec![(4, "B".into())];
+        let mut l = Layout::new(o);
         l.add_monitor("A", "A", rect(0, 0, 1000, 800));
+        l.add_monitor("B", "B", rect(1000, 0, 1000, 800));
         add(&mut l, 1);
         l.switch_workspace(WorkspaceTarget::Index(2));
         add(&mut l, 2);
         add(&mut l, 3); // focused on right half [500..1000]
 
-        // Switch to ws 1 (Win(1) covers [0..1000]).
-        let (mon, focus) = snapshot(&l);
+        // Switch to ws 1 on the same monitor: pointer stays put.
+        let (mon, ws, focus) = snapshot(&l);
         l.switch_workspace(WorkspaceTarget::Index(1));
         assert_eq!(
-            warp_target(&l, mon.as_deref(), focus.as_ref(), (750.0, 400.0).into()),
-            Some((500.0, 400.0).into())
-        );
-
-        // Switch to empty ws 3 on the same monitor: no warp.
-        let (mon, focus) = snapshot(&l);
-        l.switch_workspace(WorkspaceTarget::Index(3));
-        assert_eq!(
-            warp_target(&l, mon.as_deref(), focus.as_ref(), (500.0, 400.0).into()),
+            warp_target(
+                &l,
+                mon.as_deref(),
+                ws,
+                focus.as_ref(),
+                (750.0, 400.0).into()
+            ),
             None
         );
 
-        // Switch from empty ws 3 to ws 2 (Win(3) on right half).
-        let (mon, focus) = snapshot(&l);
+        // Switch to empty ws 3 on the same monitor: pointer stays put.
+        let (mon, ws, focus) = snapshot(&l);
+        l.switch_workspace(WorkspaceTarget::Index(3));
+        assert_eq!(
+            warp_target(
+                &l,
+                mon.as_deref(),
+                ws,
+                focus.as_ref(),
+                (500.0, 400.0).into()
+            ),
+            None
+        );
+
+        // Switch from empty ws 3 to ws 2 on the same monitor: pointer stays put.
+        let (mon, ws, focus) = snapshot(&l);
         l.switch_workspace(WorkspaceTarget::Index(2));
         assert_eq!(
-            warp_target(&l, mon.as_deref(), focus.as_ref(), (100.0, 100.0).into()),
-            Some((750.0, 400.0).into())
+            warp_target(
+                &l,
+                mon.as_deref(),
+                ws,
+                focus.as_ref(),
+                (100.0, 100.0).into()
+            ),
+            None
+        );
+
+        // Sending Win(3) to another workspace keeps us on ws 2 and focuses Win(2) -> warps.
+        let (mon, ws, focus) = snapshot(&l);
+        l.move_to_workspace(WorkspaceTarget::Index(3));
+        assert_eq!(
+            warp_target(
+                &l,
+                mon.as_deref(),
+                ws,
+                focus.as_ref(),
+                (750.0, 400.0).into()
+            ),
+            Some((500.0, 400.0).into())
+        );
+
+        // Switching to a pinned workspace on monitor B changes monitors -> warps.
+        let (mon, ws, focus) = snapshot(&l);
+        l.switch_workspace(WorkspaceTarget::Index(4));
+        assert_eq!(
+            warp_target(
+                &l,
+                mon.as_deref(),
+                ws,
+                focus.as_ref(),
+                (500.0, 400.0).into()
+            ),
+            Some((1500.0, 400.0).into())
         );
     }
 
@@ -354,10 +449,10 @@ mod tests {
         add(&mut l, 1);
         add(&mut l, 2);
         // Pointer is already inside the monocle rect, away from center.
-        let (mon, focus) = snapshot(&l);
+        let (mon, ws, focus) = snapshot(&l);
         l.focus(FocusTarget::Next);
         assert_eq!(
-            warp_target(&l, mon.as_deref(), focus.as_ref(), (50.0, 50.0).into()),
+            warp_target(&l, mon.as_deref(), ws, focus.as_ref(), (50.0, 50.0).into()),
             Some((500.0, 400.0).into()),
             "monocle focus change still jumps to the window's center"
         );
@@ -365,10 +460,16 @@ mod tests {
         // Scrolling layout brings the focused column into view before warping.
         l.set_layout(LayoutTarget::Set(LayoutKind::Scrolling));
         add(&mut l, 3);
-        let (mon, focus) = snapshot(&l);
+        let (mon, ws, focus) = snapshot(&l);
         l.focus(FocusTarget::Dir(Direction::Left));
-        let target = warp_target(&l, mon.as_deref(), focus.as_ref(), (750.0, 400.0).into())
-            .expect("should warp");
+        let target = warp_target(
+            &l,
+            mon.as_deref(),
+            ws,
+            focus.as_ref(),
+            (750.0, 400.0).into(),
+        )
+        .expect("should warp");
         assert!(rect(0, 0, 1000, 800).to_f64().contains(target));
 
         // Floating window dragged mostly off the left edge: center is clamped
@@ -383,11 +484,17 @@ mod tests {
         );
         l.set_float_geometry(&Win(4), rect(-300, 100, 400, 300));
         l.focus(FocusTarget::Prev);
-        let (mon, focus) = snapshot(&l);
+        let (mon, ws, focus) = snapshot(&l);
         l.activate_window(&Win(4));
         // Visible part on A is [0..100, 100..400] -> center (50, 250).
         assert_eq!(
-            warp_target(&l, mon.as_deref(), focus.as_ref(), (500.0, 400.0).into()),
+            warp_target(
+                &l,
+                mon.as_deref(),
+                ws,
+                focus.as_ref(),
+                (500.0, 400.0).into()
+            ),
             Some(Point::from((50.0, 250.0)))
         );
     }
@@ -398,18 +505,30 @@ mod tests {
         l.add_monitor("A", "A", rect(0, 0, 1000, 800));
         add(&mut l, 1);
         add(&mut l, 2);
-        let (mon, focus) = snapshot(&l);
+        let (mon, ws, focus) = snapshot(&l);
         l.move_focused(FocusTarget::Dir(Direction::Left));
         assert_eq!(
-            warp_target(&l, mon.as_deref(), focus.as_ref(), (750.0, 400.0).into()),
+            warp_target(
+                &l,
+                mon.as_deref(),
+                ws,
+                focus.as_ref(),
+                (750.0, 400.0).into()
+            ),
             None
         );
 
         // swap_master from master changes focus to the new master -> warps.
-        let (mon, focus) = snapshot(&l);
+        let (mon, ws, focus) = snapshot(&l);
         l.swap_master();
         assert_eq!(
-            warp_target(&l, mon.as_deref(), focus.as_ref(), (750.0, 400.0).into()),
+            warp_target(
+                &l,
+                mon.as_deref(),
+                ws,
+                focus.as_ref(),
+                (750.0, 400.0).into()
+            ),
             Some((250.0, 400.0).into())
         );
     }

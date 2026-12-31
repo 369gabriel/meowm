@@ -356,6 +356,7 @@ impl State {
             self.meow.timing(),
             0.0005,
         );
+        let before = self.focus_before();
         self.meow.workspace_view.insert(swipe.monitor.clone(), anim);
         self.meow.layout.activate_monitor_at(swipe.pointer);
         if let Ok(id) = u8::try_from(target + 1) {
@@ -364,6 +365,7 @@ impl State {
                 .switch_workspace(WorkspaceTarget::Index(id));
         }
         self.layout_changed();
+        self.warp_to_focus(before);
         if let Some(output) = self.meow.output_by_name(&swipe.monitor).cloned() {
             self.backend.queue_redraw(&output);
         }

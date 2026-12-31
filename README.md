@@ -66,9 +66,9 @@ share and credited [there](docs/rices/README.md#wallpapers-and-credits).
 - Dynamic workspaces: the bar shows the ones in use plus one empty one after
   them. Emptying one in the middle closes it and the rest move up. On by
   default (`[layout] dynamic_workspaces`); `workspaces` is then the maximum.
-- Focus follows the mouse, across monitors too. When a binding focuses
-  another monitor, the pointer moves there (`general.focus_follows_mouse`,
-  `general.warp_pointer`).
+- Focus follows the mouse, across monitors too. When focus moves to another
+  window or monitor, the pointer jumps to its center
+  (`general.focus_follows_mouse`, `general.warp_pointer`).
 - Keybindings, window rules and autostart.
 
 ### Looks

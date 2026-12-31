@@ -527,6 +527,17 @@ impl State {
     }
 
     pub fn pointer_moved(&mut self, pos: Point<f64, Logical>, time: u32) {
+        self.move_pointer(pos, time, true);
+    }
+
+    /// Moves the pointer programmatically (warping) without letting
+    /// focus-follows-mouse undo the focus change that caused the warp.
+    pub fn warp_pointer(&mut self, pos: Point<f64, Logical>) {
+        let time = self.meow.start_time.elapsed().as_millis() as u32;
+        self.move_pointer(pos, time, false);
+    }
+
+    fn move_pointer(&mut self, pos: Point<f64, Logical>, time: u32, focus_follows_mouse: bool) {
         self.cursor_woke();
         let pointer = self.meow.seat.get_pointer().expect("seat has a pointer");
         let under = if self.meow.region_picker.is_some() {
@@ -550,7 +561,8 @@ impl State {
         pointer.frame(self);
         self.maybe_activate_pointer_constraint();
 
-        if self.meow.config.general.focus_follows_mouse
+        if focus_follows_mouse
+            && self.meow.config.general.focus_follows_mouse
             && !pointer.is_grabbed()
             && !self.meow.is_locked()
         {

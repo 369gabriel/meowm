@@ -264,9 +264,11 @@ impl Dispatch<ZwlrForeignToplevelHandleV1, ()> for State {
         };
         match request {
             Request::Activate { .. } => {
+                let before = state.focus_before();
                 state.meow.layer_focus = None;
                 state.meow.layout.activate_window(&window);
                 state.layout_changed();
+                state.warp_to_focus(before);
             }
             Request::Close => {
                 if let Some(toplevel) = window.toplevel() {

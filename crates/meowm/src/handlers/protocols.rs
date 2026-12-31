@@ -74,8 +74,10 @@ impl XdgActivationHandler for State {
         let Some(window) = self.meow.window_for_surface(&surface) else {
             return;
         };
+        let before = self.focus_before();
         self.meow.layout.activate_window(&window);
         self.layout_changed();
+        self.warp_to_focus(before);
     }
 }
 delegate_xdg_activation!(State);

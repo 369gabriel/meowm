@@ -176,6 +176,7 @@ impl State {
             if let Some(first) = unmapped.opts {
                 opts.focus = first.focus;
             }
+            let before = self.focus_before();
             self.meow.layout.add_window(window.clone(), opts);
             self.update_toplevel_handle(&window);
             let (app_id, title) = crate::state::window_ids(&window);
@@ -184,6 +185,9 @@ impl State {
                 self.meow.layout.activate_window(&window);
             }
             self.layout_changed();
+            if opts.focus {
+                self.warp_to_focus(before);
+            }
         }
         true
     }
@@ -296,6 +300,7 @@ impl State {
     /// again later, which starts over with a new initial configure.
     pub fn unmap_window(&mut self, window: &Window) {
         tracing::debug!(app_id = ?crate::state::window_ids(window).0, "window unmapped");
+        let before = self.focus_before();
         self.remove_toplevel_handle(window);
         self.meow.layout.remove_window(window);
         self.meow.unmapped.push(crate::state::Unmapped {
@@ -304,6 +309,7 @@ impl State {
             wants_fullscreen: false,
         });
         self.layout_changed();
+        self.warp_to_focus(before);
     }
 
     /// Redraws the output showing `window`, if it is visible.

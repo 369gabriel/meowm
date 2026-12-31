@@ -199,6 +199,7 @@ impl State {
     /// A click while the overview is open: goes to the window or
     /// workspace under the pointer, and closes the overview.
     pub fn overview_click(&mut self, pos: Point<f64, Logical>) {
+        let before = self.focus_before();
         if let Some((_, tile)) = self.meow.overview_window_at(pos) {
             self.meow.layout.activate_window(&tile.window);
         } else if let Some((name, card)) = self.meow.card_at(pos)
@@ -209,8 +210,12 @@ impl State {
                 .layout
                 .switch_workspace(WorkspaceTarget::Index(id));
         }
-        self.overview_action(OverviewTarget::Close);
+        self.meow.set_overview(false);
+        self.meow.overview_scroll = 0.0;
         self.layout_changed();
+        if !self.warp_to_focus(before) {
+            self.refresh_pointer_focus();
+        }
     }
 
     /// Scrolling while the overview is open moves between workspaces of

@@ -28,7 +28,7 @@ use crate::App;
 /// State from a service.
 #[derive(Debug, Clone)]
 pub enum Update {
-    /// `None`: no battery (a desktop) or no UPower.
+    /// `None`: no battery (a desktop).
     Battery(Option<power::Battery>),
     /// `None`: no power-profiles daemon.
     Profiles(Option<power::Profiles>),
@@ -181,10 +181,12 @@ fn run(updates: Updates, commands: async_channel::Receiver<Command>, agents: Age
         let system = match zbus::Connection::system().await {
             Ok(c) => Some(c),
             Err(err) => {
-                warn!("no system bus ({err}): no battery, network or Bluetooth");
+                warn!("no system bus ({err}): no network or Bluetooth");
                 None
             }
         };
+        ex.spawn(power::watch_battery(system.clone(), updates.clone()))
+            .detach();
         let agent = network::AgentState::default();
         let bt = bluetooth::BtState::default();
         if let Some(system) = &system {
@@ -252,8 +254,6 @@ async fn start_system(
         info!("connected to the system bus");
         let system = system.clone();
         let updates = updates.clone();
-        ex.spawn(power::watch_battery(system.clone(), updates.clone()))
-            .detach();
         ex.spawn(power::watch_profiles(system.clone(), updates.clone()))
             .detach();
         ex.spawn(power::watch_charge_limit(system.clone(), updates.clone()))

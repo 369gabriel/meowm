@@ -1,8 +1,8 @@
-//! Power: the battery (UPower's display device), its charge limit
-//! (conservation mode, through UPower), power profiles
-//! (power-profiles-daemon, under either of its bus names, or else
-//! auto-cpufreq's forced modes) and logind's suspend/hibernate/reboot/
-//! power off.
+//! Power: the battery (UPower's display device, or `/sys/class/power_supply`
+//! when UPower isn't running), its charge limit (conservation mode, through
+//! UPower), power profiles (power-profiles-daemon, under either of its bus
+//! names, or else auto-cpufreq's forced modes) and logind's
+//! suspend/hibernate/reboot/power off.
 
 use futures_lite::StreamExt;
 use tracing::{debug, info};
@@ -35,6 +35,16 @@ impl BatteryState {
             2 | 6 => Self::Discharging,
             4 => Self::Full,
             3 | 5 => Self::NotCharging,
+            _ => Self::Unknown,
+        }
+    }
+
+    fn from_sysfs(s: &str) -> Self {
+        match s.trim() {
+            "Charging" => Self::Charging,
+            "Discharging" => Self::Discharging,
+            "Full" => Self::Full,
+            "Not charging" => Self::NotCharging,
             _ => Self::Unknown,
         }
     }
@@ -172,53 +182,245 @@ pub async fn next_change(changes: &mut Option<zbus::fdo::PropertiesChangedStream
     }
 }
 
-async fn read_battery(dev: &DeviceProxy<'_>) -> Option<Battery> {
-    if !dev.is_present().await.ok()? {
-        return None;
+async fn read_upower_battery(dev: &DeviceProxy<'_>) -> zbus::Result<Option<Battery>> {
+    if !dev.is_present().await? {
+        return Ok(None);
     }
-    let state = BatteryState::from_upower(dev.state().await.ok()?);
+    let state = BatteryState::from_upower(dev.state().await?);
     let secs = match state {
         BatteryState::Charging => dev.time_to_full().await.ok(),
         BatteryState::Discharging => dev.time_to_empty().await.ok(),
         _ => None,
     };
-    Some(Battery {
-        percent: dev.percentage().await.ok()?,
+    Ok(Some(Battery {
+        percent: dev.percentage().await?,
         state,
         time_left: secs.filter(|s| *s > 0),
+    }))
+}
+
+fn sysfs_str(dir: &std::path::Path, name: &str) -> Option<String> {
+    std::fs::read_to_string(dir.join(name))
+        .ok()
+        .map(|s| s.trim().to_owned())
+}
+
+fn sysfs_f64(dir: &std::path::Path, name: &str) -> Option<f64> {
+    sysfs_str(dir, name)?
+        .parse::<f64>()
+        .ok()
+        .filter(|v| v.is_finite())
+}
+
+struct SysfsBattery {
+    /// Stored energy in µWh (or charge in µAh if voltage isn't reported): `(now, full)`.
+    energy: Option<(f64, f64)>,
+    /// Discharge/charge rate in matching units per hour (µW or µA), positive.
+    rate: Option<f64>,
+    /// Fallback charge percentage (0..=100).
+    capacity: Option<f64>,
+    state: BatteryState,
+}
+
+fn read_sysfs_device(dir: &std::path::Path) -> Option<SysfsBattery> {
+    if sysfs_str(dir, "type").as_deref() != Some("Battery") {
+        return None;
+    }
+    // Skip peripheral batteries (mice, headphones, controllers...).
+    if sysfs_str(dir, "scope").as_deref() == Some("Device") {
+        return None;
+    }
+    if sysfs_str(dir, "present").as_deref() == Some("0") {
+        return None;
+    }
+    let state = sysfs_str(dir, "status")
+        .as_deref()
+        .map_or(BatteryState::Unknown, BatteryState::from_sysfs);
+    let voltage = sysfs_f64(dir, "voltage_now")
+        .filter(|v| *v > 0.0)
+        .or_else(|| sysfs_f64(dir, "voltage_min_design").filter(|v| *v > 0.0));
+    let (energy, rate) = if let (Some(now), Some(full)) = (
+        sysfs_f64(dir, "energy_now"),
+        sysfs_f64(dir, "energy_full")
+            .filter(|v| *v > 0.0)
+            .or_else(|| sysfs_f64(dir, "energy_full_design").filter(|v| *v > 0.0)),
+    ) {
+        let rate = sysfs_f64(dir, "power_now")
+            .map(f64::abs)
+            .filter(|v| *v > 0.0)
+            .or_else(|| {
+                let current = sysfs_f64(dir, "current_now")?.abs();
+                let v = voltage?;
+                Some(current * v / 1_000_000.0).filter(|r| *r > 0.0)
+            });
+        (Some((now.max(0.0), full)), rate)
+    } else if let (Some(now), Some(full)) = (
+        sysfs_f64(dir, "charge_now"),
+        sysfs_f64(dir, "charge_full")
+            .filter(|v| *v > 0.0)
+            .or_else(|| sysfs_f64(dir, "charge_full_design").filter(|v| *v > 0.0)),
+    ) {
+        if let Some(v) = voltage {
+            let energy = (now.max(0.0) * v / 1_000_000.0, full * v / 1_000_000.0);
+            let rate = sysfs_f64(dir, "power_now")
+                .map(f64::abs)
+                .filter(|r| *r > 0.0)
+                .or_else(|| {
+                    let current = sysfs_f64(dir, "current_now")?.abs();
+                    Some(current * v / 1_000_000.0).filter(|r| *r > 0.0)
+                });
+            (Some(energy), rate)
+        } else {
+            let rate = sysfs_f64(dir, "current_now")
+                .map(f64::abs)
+                .filter(|r| *r > 0.0);
+            (Some((now.max(0.0), full)), rate)
+        }
+    } else {
+        (None, None)
+    };
+    let capacity = sysfs_f64(dir, "capacity").map(|c| c.clamp(0.0, 100.0));
+    if energy.is_none() && capacity.is_none() {
+        return None;
+    }
+    Some(SysfsBattery {
+        energy,
+        rate,
+        capacity,
+        state,
     })
 }
 
-pub async fn watch_battery(conn: Connection, updates: Updates) {
-    let dev = match DeviceProxy::builder(&conn)
-        .cache_properties(CacheProperties::No)
-        .build()
-        .await
+/// Reads the laptop's system batteries from a `power_supply` directory.
+fn read_sysfs_battery_from(root: &std::path::Path) -> Option<Battery> {
+    let entries = std::fs::read_dir(root).ok()?;
+    let bats: Vec<SysfsBattery> = entries
+        .filter_map(|e| read_sysfs_device(&e.ok()?.path()))
+        .collect();
+    if bats.is_empty() {
+        return None;
+    }
+    let state = if bats.iter().any(|b| b.state == BatteryState::Charging) {
+        BatteryState::Charging
+    } else if bats.iter().any(|b| b.state == BatteryState::Discharging) {
+        BatteryState::Discharging
+    } else if bats.iter().all(|b| b.state == BatteryState::Full) {
+        BatteryState::Full
+    } else if bats
+        .iter()
+        .any(|b| matches!(b.state, BatteryState::NotCharging | BatteryState::Full))
     {
-        Ok(d) => d,
-        Err(err) => {
-            debug!("no UPower: {err}");
-            updates.send(Update::Battery(None));
-            return;
-        }
+        BatteryState::NotCharging
+    } else {
+        BatteryState::Unknown
     };
-    let mut changes = changes(
-        &conn,
-        "org.freedesktop.UPower",
-        "/org/freedesktop/UPower/devices/DisplayDevice",
-    )
-    .await;
+    let (percent, time_left) = if bats.iter().all(|b| b.energy.is_some()) {
+        let (total_now, total_full) = bats
+            .iter()
+            .filter_map(|b| b.energy)
+            .fold((0.0, 0.0), |(an, af), (n, f)| (an + n, af + f));
+        let percent = (total_now / total_full * 100.0).clamp(0.0, 100.0).round();
+        let total_rate: f64 = bats.iter().filter_map(|b| b.rate).sum();
+        let raw_secs = match state {
+            BatteryState::Discharging if total_rate > 0.0 && total_now > 0.0 => {
+                Some(total_now / total_rate * 3600.0)
+            }
+            BatteryState::Charging if total_rate > 0.0 && total_full > total_now => {
+                Some((total_full - total_now) / total_rate * 3600.0)
+            }
+            _ => None,
+        };
+        // Round to whole minutes (matching `views::power::duration`) so small
+        // power fluctuations don't redraw the bar every poll, and drop bogus
+        // multi-week estimates from near-zero current readings.
+        let time_left = raw_secs
+            .filter(|s| s.is_finite() && *s >= 30.0 && *s <= (7 * 24 * 3600) as f64)
+            .map(|s| ((s + 30.0) / 60.0).floor() as i64 * 60);
+        (percent, time_left)
+    } else {
+        let sum: f64 = bats
+            .iter()
+            .filter_map(|b| {
+                b.capacity.or_else(|| {
+                    b.energy
+                        .map(|(now, full)| (now / full * 100.0).clamp(0.0, 100.0))
+                })
+            })
+            .sum();
+        let percent = (sum / bats.len() as f64).clamp(0.0, 100.0).round();
+        (percent, None)
+    };
+    Some(Battery {
+        percent,
+        state,
+        time_left,
+    })
+}
+
+fn read_sysfs_battery() -> Option<Battery> {
+    read_sysfs_battery_from(std::path::Path::new("/sys/class/power_supply"))
+}
+
+async fn watch_sysfs_battery(updates: Updates) {
     let mut last = None;
     loop {
-        let now = read_battery(&dev).await;
+        let now = read_sysfs_battery();
         if last.as_ref() != Some(&now) {
             last = Some(now.clone());
             updates.send(Update::Battery(now));
         }
-        if !next_change(&mut changes).await {
-            return;
-        }
+        async_io::Timer::after(std::time::Duration::from_secs(3)).await;
     }
+}
+
+pub async fn watch_battery(conn: Option<Connection>, updates: Updates) {
+    if let Some(conn) = conn {
+        match DeviceProxy::builder(&conn)
+            .cache_properties(CacheProperties::No)
+            .build()
+            .await
+        {
+            Ok(dev) => {
+                let mut changes = changes(
+                    &conn,
+                    "org.freedesktop.UPower",
+                    "/org/freedesktop/UPower/devices/DisplayDevice",
+                )
+                .await;
+                match read_upower_battery(&dev).await {
+                    Ok(first) => {
+                        let mut last = Some(first.clone());
+                        updates.send(Update::Battery(first));
+                        while next_change(&mut changes).await {
+                            match read_upower_battery(&dev).await {
+                                Ok(now) => {
+                                    if last.as_ref() != Some(&now) {
+                                        last = Some(now.clone());
+                                        updates.send(Update::Battery(now));
+                                    }
+                                }
+                                Err(err) => {
+                                    debug!(
+                                        "UPower went away ({err}): reading /sys/class/power_supply instead"
+                                    );
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                    Err(err) => {
+                        debug!("no UPower ({err}): reading /sys/class/power_supply instead");
+                    }
+                }
+            }
+            Err(err) => {
+                debug!("no UPower ({err}): reading /sys/class/power_supply instead");
+            }
+        }
+    } else {
+        debug!("no system bus: reading /sys/class/power_supply for battery");
+    }
+    watch_sysfs_battery(updates).await;
 }
 
 /// The laptop's own battery, if UPower can limit its charge.
@@ -494,4 +696,163 @@ pub async fn act(conn: &Connection, action: Action) -> Result<(), String> {
         Action::PowerOff => m.power_off(true).await,
     };
     r.map_err(|e| format!("{action:?} failed: {e}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    use super::*;
+
+    struct TempDir(std::path::PathBuf);
+
+    impl TempDir {
+        fn new(tag: &str) -> Self {
+            static SEQ: AtomicU64 = AtomicU64::new(0);
+            let n = SEQ.fetch_add(1, Ordering::Relaxed);
+            let path = std::env::temp_dir()
+                .join(format!("meowm-power-test-{tag}-{}-{n}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&path);
+            std::fs::create_dir_all(&path).unwrap();
+            Self(path)
+        }
+
+        fn supply(&self, name: &str, files: &[(&str, &str)]) {
+            let dir = self.0.join(name);
+            std::fs::create_dir_all(&dir).unwrap();
+            for (k, v) in files {
+                std::fs::write(dir.join(k), format!("{v}\n")).unwrap();
+            }
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn sysfs_reads_energy_battery_and_ignores_peripherals() {
+        let dir = TempDir::new("energy");
+        dir.supply("ADP0", &[("type", "Mains"), ("online", "1")]);
+        dir.supply(
+            "hidpp_battery_0",
+            &[
+                ("type", "Battery"),
+                ("scope", "Device"),
+                ("present", "1"),
+                ("status", "Discharging"),
+                ("capacity", "10"),
+            ],
+        );
+        dir.supply(
+            "BAT1",
+            &[
+                ("type", "Battery"),
+                ("present", "0"),
+                ("status", "Discharging"),
+                ("capacity", "0"),
+            ],
+        );
+        dir.supply(
+            "BAT0",
+            &[
+                ("type", "Battery"),
+                ("present", "1"),
+                ("status", "Discharging"),
+                ("energy_full", "50000000"),
+                ("energy_now", "37500000"),
+                ("power_now", "15000000"),
+            ],
+        );
+        assert_eq!(
+            read_sysfs_battery_from(&dir.0),
+            Some(Battery {
+                percent: 75.0,
+                state: BatteryState::Discharging,
+                time_left: Some(9000),
+            })
+        );
+    }
+
+    #[test]
+    fn sysfs_reads_charge_battery_with_negative_current() {
+        let dir = TempDir::new("charge");
+        dir.supply(
+            "BAT0",
+            &[
+                ("type", "Battery"),
+                ("present", "1"),
+                ("status", "Charging"),
+                ("charge_full", "4000000"),
+                ("charge_now", "2000000"),
+                ("current_now", "-2000000"),
+                ("voltage_now", "12000000"),
+            ],
+        );
+        assert_eq!(
+            read_sysfs_battery_from(&dir.0),
+            Some(Battery {
+                percent: 50.0,
+                state: BatteryState::Charging,
+                time_left: Some(3600),
+            })
+        );
+    }
+
+    #[test]
+    fn sysfs_combines_multiple_batteries_and_handles_capacity_only() {
+        let multi = TempDir::new("multi");
+        multi.supply(
+            "BAT0",
+            &[
+                ("type", "Battery"),
+                ("status", "Discharging"),
+                ("energy_full", "20000000"),
+                ("energy_now", "10000000"),
+                ("power_now", "10000000"),
+            ],
+        );
+        multi.supply(
+            "BAT1",
+            &[
+                ("type", "Battery"),
+                ("status", "Not charging"),
+                ("energy_full", "60000000"),
+                ("energy_now", "30000000"),
+                ("power_now", "0"),
+            ],
+        );
+        assert_eq!(
+            read_sysfs_battery_from(&multi.0),
+            Some(Battery {
+                percent: 50.0,
+                state: BatteryState::Discharging,
+                time_left: Some(14400),
+            })
+        );
+
+        let cap = TempDir::new("capacity");
+        cap.supply(
+            "BAT0",
+            &[
+                ("type", "Battery"),
+                ("status", "Not charging"),
+                ("capacity", "75"),
+            ],
+        );
+        assert_eq!(
+            read_sysfs_battery_from(&cap.0),
+            Some(Battery {
+                percent: 75.0,
+                state: BatteryState::NotCharging,
+                time_left: None,
+            })
+        );
+
+        let desktop = TempDir::new("desktop");
+        desktop.supply("ADP0", &[("type", "Mains"), ("online", "1")]);
+        assert_eq!(read_sysfs_battery_from(&desktop.0), None);
+    }
 }

@@ -228,10 +228,10 @@ position = "top"          # or "bottom"
 height = 30
 outputs = []              # monitors with a bar; empty = all
 # Modules: workspaces, layout, title, clock, tray, network, bluetooth,
-# audio, battery, notifications, power
+# battery, audio, notifications, power
 left = ["workspaces", "layout", "title"]
 center = ["clock"]
-right = ["tray", "network", "bluetooth", "audio", "battery", "notifications", "power"]
+right = ["tray", "network", "bluetooth", "battery", "audio", "notifications", "power"]
 padding = 6
 spacing = 12
 blur = false              # the blurred wallpaper behind it, through a

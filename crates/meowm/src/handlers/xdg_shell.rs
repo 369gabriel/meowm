@@ -65,12 +65,10 @@ impl XdgShellHandler for State {
             .unmapped
             .retain(|u| u.window.toplevel() != Some(&surface));
         if let Some(window) = self.meow.window_for_surface(surface.wl_surface()) {
-            let before = self.focus_before();
             self.start_close_animation(&window);
             self.remove_toplevel_handle(&window);
             self.meow.layout.remove_window(&window);
             self.layout_changed();
-            self.warp_to_focus(before);
         }
     }
 

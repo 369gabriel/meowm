@@ -25,10 +25,10 @@ mod_key_nested = "alt"
 # another monitor focuses that monitor.
 focus_follows_mouse = true
 
-# When focus moves to another window on the same workspace or onto another
-# monitor, the pointer jumps to its center, so the next nudge of the mouse
-# doesn't focus the old window again. Switching workspaces on the same monitor
-# leaves the pointer where it is.
+# When a binding (or activation) focuses another window on the same workspace
+# or another monitor, the pointer jumps to its center, so the next nudge of
+# the mouse doesn't focus the old window again. Switching workspaces on the
+# same monitor, or opening and closing windows, leaves the pointer where it is.
 warp_pointer = true
 
 # Mod+dragging a tiled window. "swap": it stays tiled; left-drag trades places
